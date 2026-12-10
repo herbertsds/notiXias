@@ -738,9 +738,17 @@ def purge_old(db, days: int) -> dict:
     return {"deleted": len(seqs), "views": views, "days": days}
 
 
+def robot_auto_enabled() -> bool:
+    """ROBOT_AUTO=0: modo somente manual. A API não cria pedidos automáticos (limiares de não lidas) nem antecipa horários;
+    só vale o que o celular pede em POST /robot/run-now. Lido a cada chamada (o padrão, ausente ou != "0", é ligado)."""
+    return os.environ.get("ROBOT_AUTO", "1").strip() != "0"
+
+
 def request_robot_run(db, reason: str, threshold: int, unread: int) -> None:
     """Pede ao robô uma busca agora (ele confere a cada poucos segundos) e deixa o motivo no histórico.
-    Não rebaixa: se já há um pedido profundo pendente, ele permanece."""
+    Não rebaixa: se já há um pedido profundo pendente, ele permanece. Em modo somente manual (ROBOT_AUTO=0) não cria nada."""
+    if not robot_auto_enabled():
+        return
     cur = db.meta.find_one({"_id": "robot_request"})
     if cur and cur.get("pending") and cur.get("mode") == "deep":
         return
@@ -773,10 +781,10 @@ def evaluate_unread(db, rng=random) -> dict:
         t = min(crossed)
         reason = f"restam {new} não lidas (abaixo de {t})"
         request_robot_run(db, reason, t, new)
-        out["requested"] = reason
+        out["requested"] = reason if robot_auto_enabled() else None
 
     t_old, t_new = tier_for(old), tier_for(new)
-    if t_new["max_minutes"] < t_old["max_minutes"]:
+    if robot_auto_enabled() and t_new["max_minutes"] < t_old["max_minutes"]:
         nxt = db.meta.find_one({"_id": "robot_next"})
         if nxt and nxt.get("state") == "scheduled" and nxt.get("at") and nxt.get("mode") != "profiles":
             remaining = (nxt["at"] - now()).total_seconds() / 60

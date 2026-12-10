@@ -96,6 +96,30 @@ async def maybe_purge(status, status_path, api_base, key) -> None:
     log.info("limpeza diária: %s entradas capturadas há mais de %s dias apagadas", res.get("deleted"), PURGE_DAYS)
 
 
+def auto_enabled() -> bool:
+    """ROBOT_AUTO=0: modo somente manual. O robô não agenda nada (nem normal, madrugada, profunda ou perfis) e só roda o que for
+    pedido (POST /robot/run-now). Qualquer outro valor (ou ausente) mantém o comportamento agendado."""
+    return os.environ.get("ROBOT_AUTO", "1").strip() != "0"
+
+
+async def wait_for_manual(status, status_path, api_base, key, state_path=None) -> dict:
+    """Modo somente manual: olha a API a cada POLL_S até aparecer um pedido MANUAL e o devolve. Pedido automático (que a API
+    não deveria mais criar) é consumido e descartado. Sem intervalo mínimo."""
+    n = 0
+    while True:
+        await asyncio.sleep(POLL_S)
+        if n % SLOW_EVERY == 0:
+            await maybe_purge(status, status_path, api_base, key)
+            if state_path is not None:
+                await receive_session(api_base, key, state_path)
+        n += 1
+        req = await notify.take_request(api_base, key)
+        if req and req.get("manual"):
+            return req
+        if req:
+            log.info("pedido automático ignorado (modo somente manual): %s", req.get("reason"))
+
+
 async def wait_for_turn(status, status_path, api_base, key, when, kind, last_run, last_finished, state_path=None):
     """Espera até `when`. Devolve ("due", when, None, None) | ("request", when, motivo, pedido) e atualiza o horário se a API o
     antecipar. `pedido` traz `manual`/`mode` quando a busca foi pedida pelo celular (sai na hora, sem o intervalo mínimo)."""
@@ -204,50 +228,60 @@ async def main() -> None:
             # execução encadeada (releitura de quem você segue antes dos perfis / depois da busca da madrugada): sem espera
             kind, why = pending.pop(0)
         else:
-            now = datetime.now(timezone.utc)
-            # --- próxima busca normal/profunda do feed: o sorteio é feito UMA vez e guardado (reinício não sorteia de novo) ---
-            base = status.get("last_run_at")
-            plan = status.get("plan")
-            if plan and plan.get("base") == base and parse_dt(plan["when"]) > now:
-                when_n, deep = parse_dt(plan["when"]), bool(plan["deep"])
-                unread = plan.get("unread")
-            else:
-                pol = await notify.fetch_policy(api_base, key)
-                interval = (pol["min_minutes"], pol["max_minutes"]) if pol else None
-                unread = pol["unread"] if pol else None
-                when_n, deep = schedule.plan(last_run, now, random, interval)
-                plan = {"base": base, "when": when_n.isoformat(), "deep": deep, "unread": unread,
-                        "interval": list(interval) if interval else None}
-                status["plan"] = plan
-            # --- próxima verificação de perfis (uma por dia, 03:00-03:30) ---
-            if PROFILES_ENABLED:
-                when_p = schedule.next_profiles(last_profiles, now, random, parse_dt(status.get("profiles_target")))
-                status["profiles_target"] = when_p.isoformat()
-            else:
-                when_p = None
-                status["profiles_target"] = None
-
-            if when_p is not None and when_p < when_n:
-                kind, when = "profiles", when_p
-            else:
-                kind, when = ("deep" if deep else "normal"), when_n
-            status["next_run_at"] = when.astimezone(schedule.TZ).isoformat()
-            status["next_mode"] = kind
-            save_json(status_path, status)
-            log.info("próxima busca: %s (%s%s)", status["next_run_at"], kind, f", {unread} não lidas" if unread is not None else "")
-            await notify.publish_next(api_base, key, when, MODE_OF[kind], "scheduled", unread)
-
-            outcome, when, why, req = await wait_for_turn(status, status_path, api_base, key, when, kind, last_run, last_finished, state_path)
-            if outcome == "request" and req and req.get("manual"):
-                # pedida pelo celular: roda já, no modo pedido; ao terminar vira a "última busca" e o próximo horário é sorteado dali
+            if not auto_enabled():
+                # modo somente manual (ROBOT_AUTO=0): nada é agendado nem sorteado; espera um pedido manual e roda o modo dele
+                status.update(next_run_at=None, next_mode=None, plan=None, profiles_target=None)
+                save_json(status_path, status)
+                log.info("modo somente manual (ROBOT_AUTO=0): esperando um pedido de busca")
+                req = await wait_for_manual(status, status_path, api_base, key, state_path)
                 kind = MODE_OF.get(req.get("mode") or "normal", "normal")
+                why = req.get("reason")
                 log.info("busca pedida pelo celular: %s", kind)
-            elif outcome == "request":
-                # busca pedida pela leitura: normal (ou profunda do feed, se for a primeira depois de 05:10/12:30)
-                kind = "deep" if schedule.is_deep(last_run, datetime.now(timezone.utc)) else "normal"
-                log.info("busca pedida pela leitura: %s", why)
-            elif kind != "profiles" and (status.get("plan") or {}).get("deep") is not None:
-                kind = "deep" if status["plan"]["deep"] else "normal"
+            else:
+                now = datetime.now(timezone.utc)
+                # --- próxima busca normal/profunda do feed: o sorteio é feito UMA vez e guardado (reinício não sorteia de novo) ---
+                base = status.get("last_run_at")
+                plan = status.get("plan")
+                if plan and plan.get("base") == base and parse_dt(plan["when"]) > now:
+                    when_n, deep = parse_dt(plan["when"]), bool(plan["deep"])
+                    unread = plan.get("unread")
+                else:
+                    pol = await notify.fetch_policy(api_base, key)
+                    interval = (pol["min_minutes"], pol["max_minutes"]) if pol else None
+                    unread = pol["unread"] if pol else None
+                    when_n, deep = schedule.plan(last_run, now, random, interval)
+                    plan = {"base": base, "when": when_n.isoformat(), "deep": deep, "unread": unread,
+                            "interval": list(interval) if interval else None}
+                    status["plan"] = plan
+                # --- próxima verificação de perfis (uma por dia, 03:00-03:30) ---
+                if PROFILES_ENABLED:
+                    when_p = schedule.next_profiles(last_profiles, now, random, parse_dt(status.get("profiles_target")))
+                    status["profiles_target"] = when_p.isoformat()
+                else:
+                    when_p = None
+                    status["profiles_target"] = None
+
+                if when_p is not None and when_p < when_n:
+                    kind, when = "profiles", when_p
+                else:
+                    kind, when = ("deep" if deep else "normal"), when_n
+                status["next_run_at"] = when.astimezone(schedule.TZ).isoformat()
+                status["next_mode"] = kind
+                save_json(status_path, status)
+                log.info("próxima busca: %s (%s%s)", status["next_run_at"], kind, f", {unread} não lidas" if unread is not None else "")
+                await notify.publish_next(api_base, key, when, MODE_OF[kind], "scheduled", unread)
+
+                outcome, when, why, req = await wait_for_turn(status, status_path, api_base, key, when, kind, last_run, last_finished, state_path)
+                if outcome == "request" and req and req.get("manual"):
+                    # pedida pelo celular: roda já, no modo pedido; ao terminar vira a "última busca" e o próximo horário é sorteado dali
+                    kind = MODE_OF.get(req.get("mode") or "normal", "normal")
+                    log.info("busca pedida pelo celular: %s", kind)
+                elif outcome == "request":
+                    # busca pedida pela leitura: normal (ou profunda do feed, se for a primeira depois de 05:10/12:30)
+                    kind = "deep" if schedule.is_deep(last_run, datetime.now(timezone.utc)) else "normal"
+                    log.info("busca pedida pela leitura: %s", why)
+                elif kind != "profiles" and (status.get("plan") or {}).get("deep") is not None:
+                    kind = "deep" if status["plan"]["deep"] else "normal"
 
             if kind == "profiles" and not schedule.following_fresh(last_following, datetime.now(timezone.utc)):
                 # a lista de quem você segue precisa estar em dia ANTES de verificar os perfis (senão ele confere quem deixou de seguir)
@@ -282,7 +316,7 @@ async def main() -> None:
             last_run = finished
             status.update(last_run_at=finished.isoformat())
         status.update(last_mode=kind, last_trigger=why, last_result=dict(res))
-        if kind in ("normal", "deep") and schedule.in_night(finished) and not schedule.following_fresh(last_following, finished) and not pending:
+        if auto_enabled() and kind in ("normal", "deep") and schedule.in_night(finished) and not schedule.following_fresh(last_following, finished) and not pending:
             pending.append(("following", "depois da última busca da madrugada"))  # tira da lista quem você deixou de seguir
         if kind == "following" and not res.get("ok") and not res.get("login"):
             # a lista é complementar: se falhar, segue com a antiga (não conta para a pausa) e tenta de novo antes dos perfis

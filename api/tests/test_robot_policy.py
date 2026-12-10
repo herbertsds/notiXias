@@ -143,3 +143,27 @@ def test_relatorio_de_perfis_e_fronteira_separada_da_do_feed(client):
     assert client.get("/api/v1/runs/deep-last", params={"mode": "profiles"}).json()["started_at"].startswith("2026-10-06T06:00")
     assert client.get("/api/v1/runs/deep-last", params={"mode": "outro"}).status_code == 422
     assert client.get("/api/v1/runs").json()["items"][0]["trigger"] == "x"
+
+
+def test_somente_manual_nao_cria_pedido_automatico_mas_o_manual_funciona(client, monkeypatch):
+    monkeypatch.setenv("ROBOT_AUTO", "0")
+    _entries(client, 45)
+    _cursor(client, 15)                                           # sobram 30
+    _cursor(client, 16)                                           # sobram 29: atravessaria 30
+    assert _request(client)["pending"] is False                   # sem pedido automático
+    assert [r for r in _runs(client) if r.get("kind") == "request"] == []
+    r = client.post("/api/v1/robot/run-now", json={"mode": "normal"}).json()
+    assert r["accepted"] is True
+    assert _request(client)["manual"] is True
+    up = client.post("/api/v1/robot/run-now", json={"mode": "deep"}).json()
+    assert up["upgraded"] is True and _request(client)["mode"] == "deep"
+
+
+def test_somente_manual_nao_antecipa_o_horario(client, monkeypatch):
+    monkeypatch.setenv("ROBOT_AUTO", "0")
+    at = datetime.now(timezone.utc) + timedelta(hours=5)
+    client.put("/api/v1/robot/next", json={"at": at.isoformat(), "mode": "normal", "state": "scheduled", "unread": 120})
+    _entries(client, 120)
+    _cursor(client, 1)                                            # ~119 não lidas
+    _cursor(client, 80)                                           # cai de faixa
+    assert client.get("/api/v1/robot/next").json().get("rescheduled_by") is None

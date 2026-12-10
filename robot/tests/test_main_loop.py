@@ -471,3 +471,48 @@ def test_verificacao_de_perfis_desligada_nunca_agenda_nem_roda(env, monkeypatch)
     urls = [k["start_url"] for k in run_kwargs]
     assert urls and runner.PROFILES_URL not in urls and runner.FOLLOWING_URL not in urls[:1]
     assert _status(env)["profiles_target"] is None
+
+
+def test_somente_manual_nao_roda_agendada_mesmo_com_plano_vencido(env, monkeypatch):
+    monkeypatch.setenv("ROBOT_AUTO", "0")
+    (env / "x_state.json").write_text("{}")
+    calls = _patch(monkeypatch, [{"ok": True}])        # sem pedido: a busca "agora" (e o plano vencido) não podem rodar
+    last = now() - timedelta(hours=3)
+    (env / "status.json").write_text(json.dumps({
+        "last_run_at": last.isoformat(),
+        "plan": {"base": last.isoformat(), "when": (now() - timedelta(hours=1)).isoformat(), "deep": False},
+    }))
+    asyncio.run(_run_for(0.4))
+    assert calls == [] and world["intervals"] == []     # não sorteou nem rodou
+    assert all(p[2] != "scheduled" for p in published)  # nada de "próxima automática" no app
+    st = _status(env)
+    assert st["plan"] is None and st["next_run_at"] is None and st["profiles_target"] is None
+
+
+def test_somente_manual_executa_pedido_manual_no_modo_pedido(env, monkeypatch):
+    monkeypatch.setenv("ROBOT_AUTO", "0")
+    (env / "x_state.json").write_text("{}")
+    calls = _patch(monkeypatch, [{"ok": True}])
+    world["requests"] = [{"manual": True, "mode": "deep", "reason": "busca pedida pelo celular"}]
+    asyncio.run(_run_for(0.4))
+    assert len(calls) == 1                              # só o pedido; nada depois
+    assert run_kwargs[0]["start_url"] == runner.DEEP_URL and run_kwargs[0]["why"] == "busca pedida pelo celular"
+    assert _status(env)["last_mode"] == "deep"
+
+
+def test_somente_manual_descarta_pedido_automatico(env, monkeypatch):
+    monkeypatch.setenv("ROBOT_AUTO", "0")
+    (env / "x_state.json").write_text("{}")
+    calls = _patch(monkeypatch, [{"ok": True}])
+    world["requests"] = ["restam 29 não lidas (abaixo de 30)"]
+    asyncio.run(_run_for(0.3))
+    assert calls == [] and world["requests"] == []
+
+
+def test_auto_ligado_por_padrao_e_com_valor_diferente_de_zero(monkeypatch):
+    monkeypatch.delenv("ROBOT_AUTO", raising=False)
+    assert robot_main.auto_enabled() is True
+    monkeypatch.setenv("ROBOT_AUTO", "1")
+    assert robot_main.auto_enabled() is True
+    monkeypatch.setenv("ROBOT_AUTO", "0")
+    assert robot_main.auto_enabled() is False

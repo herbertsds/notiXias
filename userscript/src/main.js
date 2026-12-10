@@ -20,9 +20,10 @@ async function startApp() {
   const SCAN = { initialBackfill: 40, maxSteps: 150, maxCollect: 400, stepDelayMs: [900, 1700], stepFraction: 0.7, anchorDepth: 100, knownRun: 5, minKnown: 25 };
   // O robô roda sem pessoa olhando e com intervalos longos entre as buscas: aceita rolar mais antes de desistir.
   const BOT_SCAN = { maxSteps: 400, maxCollect: 800 };
-  // Busca profunda: sem limite de passos. Para na fronteira de TEMPO (3 posts comuns seguidos mais antigos que a última
-  // verificação profunda), no fim do feed, em 900 posts (teto da API: 1000 por envio) ou em 45 min. Âncoras: 50.
-  const DEEP_SCAN = { maxSteps: 1e9, maxCollect: 900, ignoreAnchor: true, olderRun: 3, maxMs: 45 * 60 * 1000 };
+  // Busca profunda: sem limite de passos. Para quando uma janela deslizante de 30 posts originais tem >= 85% mais
+  // velhos que a fronteira (última verificação profunda ou 24 h), com um mínimo de 60 avaliados. Tolerante ao feed
+  // algorítmico do X, que mistura posts recentes e antigos. Limites: 900 posts ou 45 min.
+  const DEEP_SCAN = { maxSteps: 1e9, maxCollect: 900, ignoreAnchor: true, olderWindow: 30, olderThreshold: 0.85, olderMinSeen: 60, maxMs: 45 * 60 * 1000 };
   const DEEP_ANCHOR_DEPTH = 50;
   const PROFILE_PAUSE_MS = [1500, 4000]; // pausa entre um perfil e o seguinte
   const PROFILE_MAX_FAILS = 5; // perfis seguidos sem conseguir ler antes de desistir da verificação

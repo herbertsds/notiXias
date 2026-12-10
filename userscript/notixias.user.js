@@ -1654,7 +1654,9 @@ const Scanner = (function () {
     maxExpand: 40, // cliques máximos em "Mostrar mais" (lacunas) por busca
     // Busca profunda: em vez da âncora, vai até a fronteira de TEMPO (a última verificação profunda).
     olderThanMs: 0, // horário (ms) da fronteira; 0 = desligado
-    olderRun: 3, // posts comuns (sem repost, sem fixado) seguidos mais antigos que a fronteira para parar
+    olderWindow: 0, // janela deslizante de N posts originais para avaliar a fronteira (0 = desligado)
+    olderThreshold: 0.85, // fração da janela que precisa ser velha para parar
+    olderMinSeen: 0, // mínimo de posts originais avaliados antes de considerar a parada
     ignoreAnchor: false, // true: itens conhecidos não encerram a busca (só a fronteira, o fim do feed ou os limites)
     maxMs: 0, // limite de tempo total da busca (0 = sem limite)
   };
@@ -1678,7 +1680,8 @@ const Scanner = (function () {
   async function run(env, options, anchorKeys) {
     const o = Object.assign({}, DEFAULTS, options || {});
     const t0 = Date.now();
-    let olderStreak = 0;
+    let olderRing = [];
+    let olderSeen = 0;
     let boundaryReached = false;
     const known = new Set(anchorKeys || []);
     const need = Math.max(1, Math.min(o.knownRun, known.size || 1));
@@ -1724,11 +1727,18 @@ const Scanner = (function () {
         }
         if (o.olderThanMs && !it.reposter && !it.pinned) {
           const created = snowflakeMs(it.id);
-          if (created !== null) olderStreak = created < o.olderThanMs ? olderStreak + 1 : 0;
-          if (olderStreak >= o.olderRun) {
-            boundaryReached = true;
-            anchorFound = true;
-            break;
+          if (created !== null) {
+            olderRing.push(created < o.olderThanMs ? 1 : 0);
+            olderSeen++;
+            if (o.olderWindow && olderRing.length > o.olderWindow) olderRing.shift();
+            if (o.olderWindow && olderSeen >= (o.olderMinSeen || 0) && olderRing.length >= o.olderWindow) {
+              var oldCount = olderRing.reduce(function (a, b) { return a + b; }, 0);
+              if (oldCount / olderRing.length >= (o.olderThreshold || 0.85)) {
+                boundaryReached = true;
+                anchorFound = true;
+                break;
+              }
+            }
           }
         }
         if (!o.ignoreAnchor && known.size && consecutive >= need && knownTotal >= needTotal) {
@@ -2389,9 +2399,10 @@ async function startApp() {
   const SCAN = { initialBackfill: 40, maxSteps: 150, maxCollect: 400, stepDelayMs: [900, 1700], stepFraction: 0.7, anchorDepth: 100, knownRun: 5, minKnown: 25 };
   // O robô roda sem pessoa olhando e com intervalos longos entre as buscas: aceita rolar mais antes de desistir.
   const BOT_SCAN = { maxSteps: 400, maxCollect: 800 };
-  // Busca profunda: sem limite de passos. Para na fronteira de TEMPO (3 posts comuns seguidos mais antigos que a última
-  // verificação profunda), no fim do feed, em 900 posts (teto da API: 1000 por envio) ou em 45 min. Âncoras: 50.
-  const DEEP_SCAN = { maxSteps: 1e9, maxCollect: 900, ignoreAnchor: true, olderRun: 3, maxMs: 45 * 60 * 1000 };
+  // Busca profunda: sem limite de passos. Para quando uma janela deslizante de 30 posts originais tem >= 85% mais
+  // velhos que a fronteira (última verificação profunda ou 24 h), com um mínimo de 60 avaliados. Tolerante ao feed
+  // algorítmico do X, que mistura posts recentes e antigos. Limites: 900 posts ou 45 min.
+  const DEEP_SCAN = { maxSteps: 1e9, maxCollect: 900, ignoreAnchor: true, olderWindow: 30, olderThreshold: 0.85, olderMinSeen: 60, maxMs: 45 * 60 * 1000 };
   const DEEP_ANCHOR_DEPTH = 50;
   const PROFILE_PAUSE_MS = [1500, 4000]; // pausa entre um perfil e o seguinte
   const PROFILE_MAX_FAILS = 5; // perfis seguidos sem conseguir ler antes de desistir da verificação

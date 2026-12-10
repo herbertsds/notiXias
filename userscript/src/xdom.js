@@ -239,15 +239,16 @@ const Xdom = (function () {
   // Simula um clique real (pointer + mouse + click) para disparar handlers React.
   function realClick(el) {
     if (typeof PointerEvent === 'undefined') { el.click(); return; }
-    var opts = { bubbles: true, cancelable: true, view: window };
     var rect = el.getBoundingClientRect();
     var pos = { clientX: rect.left + rect.width / 2, clientY: rect.top + rect.height / 2 };
-    el.dispatchEvent(new PointerEvent('pointerdown', Object.assign({}, opts, pos)));
-    el.dispatchEvent(new MouseEvent('mousedown', Object.assign({}, opts, pos)));
-    el.dispatchEvent(new PointerEvent('pointerup', Object.assign({}, opts, pos)));
-    el.dispatchEvent(new MouseEvent('mouseup', Object.assign({}, opts, pos)));
-    el.dispatchEvent(new PointerEvent('click', Object.assign({}, opts, pos)));
-    el.dispatchEvent(new MouseEvent('click', Object.assign({}, opts, pos)));
+    var pOpts = Object.assign({ bubbles: true, cancelable: true }, pos);
+    var mOpts = Object.assign({ bubbles: true, cancelable: true, view: window }, pos);
+    el.dispatchEvent(new PointerEvent('pointerdown', pOpts));
+    el.dispatchEvent(new MouseEvent('mousedown', mOpts));
+    el.dispatchEvent(new PointerEvent('pointerup', pOpts));
+    el.dispatchEvent(new MouseEvent('mouseup', mOpts));
+    el.dispatchEvent(new PointerEvent('click', pOpts));
+    el.dispatchEvent(new MouseEvent('click', mOpts));
   }
 
   // Seleciona a aba por POSIÇÃO (independe de idioma).

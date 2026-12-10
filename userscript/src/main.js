@@ -1655,11 +1655,11 @@ async function startApp() {
     if (!t || !t.closest || t.closest('[id^="notixias"]')) return;
     if (appRole === 'detached') {
       // Na tela por cima, a seta "voltar" do X na primeira página levaria ao início: volta à fila.
-      if (t.closest('[data-testid="app-bar-back"]')) { e.preventDefault(); e.stopPropagation(); e.stopImmediatePropagation(); appCall('nx_back', {}); }
+      if (Xdom.isBackButton(t)) { e.preventDefault(); e.stopPropagation(); e.stopImmediatePropagation(); appCall('nx_back', {}); }
       return;
     }
     if (appRole !== 'active') return;
-    if (t.closest('[data-testid="app-bar-back"]')) { selfNavAt = Date.now(); return; }
+    if (Xdom.isBackButton(t)) { selfNavAt = Date.now(); return; }
     const a = t.closest('a[href]');
     if (!a || !isEntryPath()) return;
     let u;
@@ -1671,12 +1671,10 @@ async function startApp() {
 
   // No app, o botão de compartilhar de um post abre direto a folha de compartilhar do celular (o app troca o `navigator.share`,
   // que o WebView não tem) com o link do post, em vez do menu do X que só copia o link.
-  const SHARE_RE = /compartilh|share/i;
   window.addEventListener('click', (e) => {
     if (!inApp || cfg.bot || typeof navigator.share !== 'function' || !navigator.share.__nx) return;
-    const b = e.target && e.target.closest && e.target.closest('button,[role="button"]');
-    if (!b || !b.closest('[role="group"]') || !SHARE_RE.test(b.getAttribute('aria-label') || '')) return;
-    const art = b.closest('article');
+    if (!Xdom.isShareButton(e.target)) return;
+    const art = e.target.closest('article');
     const post = art && Xdom.parseArticle(art);
     if (!post) return;
     e.preventDefault(); e.stopPropagation(); e.stopImmediatePropagation();

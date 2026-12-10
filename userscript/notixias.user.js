@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         notiXias
 // @namespace    notixias
-// @version      0.22.0
-// @description  Leitor sequencial da timeline do X com posição salva (uso pessoal). v0.22.0
+// @version      0.23.0
+// @description  Leitor sequencial da timeline do X com posição salva (uso pessoal). v0.23.0
 // @match        https://x.com/*
 // @match        https://twitter.com/*
 // @run-at       document-idle
@@ -396,50 +396,111 @@ if (typeof module !== 'undefined' && module.exports) module.exports = Core;
 
 // ---- xdom.js ----
 // xdom: ÚNICO módulo que conhece a estrutura do X. Todas as funções recebem `root` (document ou elemento)
-// para poderem ser testadas com jsdom. Âncora principal: link /usuario/status/ID com <time>.
+// para poderem ser testadas com jsdom. Âncora principal: link /usuario/status/ID do próprio post.
+// Duas versões do front-end do X são aceitas (o X pode servir qualquer uma):
+//  - ANTIGA: `data-testid` por toda parte (`tweet`, `primaryColumn`, `cellInnerDiv`, `tweetText`, `User-Name`...) e <time> no link do horário;
+//  - NOVA (dez/2026): nenhum `data-testid`; o <article> só tem `class`, o horário é texto puro no link, a lista é `ul > li[data-index]`,
+//    o post citado é um <article> ANINHADO dentro de `[data-slot=embedded-tweet-frame]`, o foco da página tem `a[data-status=active]`,
+//    a barra de ações é `[data-engagement-action=reply|retweet|like|share]`, a foto de perfil `[data-post-avatar]`.
 const Xdom = (function () {
   const C = () => (typeof Core !== 'undefined' ? Core : require('./core.js'));
   const ARTICLE_SEL = 'article[data-testid="tweet"]';
   const ORIGIN = 'https://x.com';
+  const CELL_SEL = '[data-testid="cellInnerDiv"], li[data-index]';
+  const QUOTE_SEL = '[data-slot="embedded-tweet-frame"]';
 
+  // Coluna principal: a antiga, ou o <main> da versão nova. Sem nenhuma das duas, a própria raiz.
+  function column(root) {
+    return root.querySelector('[data-testid="primaryColumn"]') || root.querySelector('main') || root;
+  }
+
+  // Posts da página em ordem de DOM. Na versão nova o post citado é um <article> dentro de outro: só conta o de fora.
   function articles(root) {
     let list = Array.from(root.querySelectorAll(ARTICLE_SEL));
-    if (!list.length) list = Array.from(root.querySelectorAll('article'));
+    if (!list.length) list = Array.from(root.querySelectorAll('article')).filter((a) => !a.parentElement || !a.parentElement.closest('article'));
     return list;
+  }
+
+  // O elemento está dentro de OUTRO post (article aninhado) ou do bloco do post citado deste `art`?
+  function inOther(art, el) {
+    const n = el.closest('article');
+    if (n && n !== art) return true;
+    const f = el.closest(QUOTE_SEL);
+    return !!(f && art.contains(f));
   }
 
   // Primeiro link de post com <time> dentro do article = post principal (citados vêm depois). Em post EDITADO, o horário da
   // página do post é "Última edição …" e aponta para /usuario/status/ID/history: também vale.
+  // Versão nova (sem <time>): o link do próprio post é /usuario/status/ID EXATO (ou /history); /analytics, /photo/N, /quotes etc.
+  // não contam, nem links do citado, da barra de ações ou do texto do post. No post em foco o link tem data-status/aria-current.
   const HISTORY_RE = /^\/([^/]+)\/status\/(\d+)\/history\/?$/;
+  function exactStatus(href) {
+    const p = C().parseStatusHref(href, ORIGIN);
+    if (p) return p;
+    let m = null;
+    try { m = HISTORY_RE.exec(new URL(href, ORIGIN).pathname); } catch (e) { /* href inválido */ }
+    return m ? { author: m[1], id: m[2] } : null;
+  }
   function primaryStatus(art) {
     const links = art.querySelectorAll('a[href*="/status/"]');
     for (const a of links) {
       if (!a.querySelector('time')) continue;
-      const href = a.getAttribute('href');
-      const p = C().parseStatusHref(href, ORIGIN);
+      const p = exactStatus(a.getAttribute('href'));
       if (p) return p;
-      let m = null;
-      try { m = HISTORY_RE.exec(new URL(href, ORIGIN).pathname); } catch (e) { /* href inválido */ }
-      if (m) return { author: m[1], id: m[2] };
     }
-    return null;
+    let first = null;
+    for (const a of links) {
+      if (a.getAttribute('aria-hidden') === 'true' || inOther(art, a) || a.closest('[role="group"], div[dir="auto"]')) continue;
+      const p = exactStatus(a.getAttribute('href'));
+      if (!p) continue;
+      if (a.getAttribute('data-status') === 'active' || a.getAttribute('aria-current') === 'page') return p;
+      if (!first) first = p;
+    }
+    if (first) return first;
+    // Último recurso: o invólucro clicável do item do feed leva ao post (`div[role=link][data-href=/usuario/status/ID]`).
+    const w = art.closest('[data-href]');
+    return w && w.querySelector('article') === art ? exactStatus(w.getAttribute('data-href')) : null;
   }
 
   // Quem repostou: link de perfil dentro do contexto social. O @ vem do href (não do texto); o NOME de exibição
   // vem do elemento com `dir` dentro do contexto ("<span dir=ltr>Nome</span> repostou"), então independe do idioma.
+  // Versão nova: a linha de contexto ("Fulano repostou", "Fixado") fica ANTES da foto de perfil (`[data-post-avatar]`), dentro do
+  // article ou na célula; o primeiro link de perfil ali, que não é o do autor, é quem repostou.
+  const REPOST_WORD_RE = /\s*(repostou|reposted|reposts?)\s*$/i;
+  function contextBefore(art) {
+    const av = art.querySelector('[data-post-avatar]');
+    if (!av) return { links: [], text: '' };
+    const before = (el) => !!(el.compareDocumentPosition(av) & 4); // el vem antes do avatar na ordem do DOM
+    const links = Array.from(art.querySelectorAll('a[href]')).filter(before);
+    const cell = art.closest(CELL_SEL);
+    if (cell) for (const a of cell.querySelectorAll('a[href]')) if (!art.contains(a) && !a.closest('article') && (a.compareDocumentPosition(art) & 4)) links.push(a);
+    const texts = [];
+    for (const el of art.querySelectorAll('span, div')) if (!el.children.length && el.textContent && before(el)) texts.push(el.textContent.trim());
+    return { links, text: texts.join(' ') };
+  }
+
   function reposterOf(art, author) {
-    const cell = art.closest('[data-testid="cellInnerDiv"]');
+    const cell = art.closest(CELL_SEL);
     const sc =
       art.querySelector('[data-testid="socialContext"]') ||
       (cell && cell.querySelector('[data-testid="socialContext"]'));
-    if (!sc) return null;
-    const a = sc.closest('a') || sc.querySelector('a[href]');
-    if (!a) return null;
-    const handle = C().parseProfileHref(a.getAttribute('href'), ORIGIN);
-    if (!handle || handle.toLowerCase() === author.toLowerCase()) return null;
-    const nameEl = sc.querySelector('[dir]');
-    const name = nameEl ? nameEl.textContent.trim() : '';
-    return { handle, name: name || null };
+    if (sc) {
+      const a = sc.closest('a') || sc.querySelector('a[href]');
+      if (!a) return null;
+      const handle = C().parseProfileHref(a.getAttribute('href'), ORIGIN);
+      if (!handle || handle.toLowerCase() === author.toLowerCase()) return null;
+      const nameEl = sc.querySelector('[dir]');
+      const name = nameEl ? nameEl.textContent.trim() : '';
+      return { handle, name: name || null };
+    }
+    for (const a of contextBefore(art).links) {
+      const handle = C().parseProfileHref(a.getAttribute('href'), ORIGIN);
+      if (!handle || handle.toLowerCase() === author.toLowerCase()) continue;
+      const nameEl = a.querySelector('[dir]');
+      const name = ((nameEl || a).textContent || '').replace(REPOST_WORD_RE, '').trim();
+      return { handle, name: name || null };
+    }
+    return null;
   }
 
   function parseArticle(art) {
@@ -448,8 +509,9 @@ const Xdom = (function () {
     const rp = reposterOf(art, st.author);
     const reposter = rp ? rp.handle : null;
     const sc = art.querySelector('[data-testid="socialContext"]');
+    const label = sc ? sc.textContent || '' : contextBefore(art).text;
     return {
-      pinned: !rp && !!sc && /fixad|pinned/i.test(sc.textContent || ''),
+      pinned: !rp && /fixad|pinned/i.test(label),
       id: st.id,
       author: st.author,
       reposter,
@@ -464,7 +526,7 @@ const Xdom = (function () {
   // porque o feed não é cronológico) NÃO têm linha. Sem medidas de layout (página oculta, testes) devolve {} = desconhecido.
   // Devolve { linkPrev, linkNext } booleanos.
   function threadLinks(art) {
-    const cell = art.closest('[data-testid="cellInnerDiv"]');
+    const cell = art.closest(CELL_SEL);
     if (!cell || !cell.getBoundingClientRect) return {};
     const win = (cell.ownerDocument && cell.ownerDocument.defaultView) || null;
     const cr = cell.getBoundingClientRect();
@@ -496,12 +558,13 @@ const Xdom = (function () {
   // Só conta o que vem antes do primeiro título de seção depois do primeiro post ("Descubra mais", etc.):
   // tudo que está depois é recomendação do X, mesmo que seja do mesmo autor. A coluna lateral fica de fora.
   function pageItems(root) {
-    const scope = root.querySelector('[data-testid="primaryColumn"]') || root;
+    const scope = column(root);
     const seen = new Set();
     const out = [];
     let started = false;
     for (const n of scope.querySelectorAll('article, [role="heading"], h2')) {
       if (n.tagName === 'ARTICLE') {
+        if (n.parentElement && n.parentElement.closest('article')) continue; // post citado (aninhado)
         const it = parseArticle(n);
         if (!it) continue;
         started = true;
@@ -516,13 +579,14 @@ const Xdom = (function () {
   }
 
   // Linha da data do post na página de detalhe ("11:50 PM · 3 de out de 2026 · 60 mil Visualizações").
-  // Reconhecida pelo <time> do link do post com horário (contém ":"); o layout compacto da timeline
-  // mostra só "11 h" e devolve null. Sobe enquanto o pai só tem esse filho, para pegar a linha inteira.
+  // Reconhecida pelo link do post com horário (contém ":"; <time> na versão antiga, texto puro na nova); o layout compacto da
+  // timeline mostra só "11 h" e devolve null. Sobe enquanto o pai só tem esse filho, para pegar a linha inteira.
   function findDateRow(art) {
     for (const a of art.querySelectorAll('a[href*="/status/"]')) {
       const t = a.querySelector('time');
-      if (!t || !C().parseStatusHref(a.getAttribute('href'), ORIGIN)) continue;
-      if (!/\d:\d/.test(t.textContent || '')) return null;
+      if (!t && (a.getAttribute('aria-hidden') === 'true' || inOther(art, a) || a.closest('[role="group"], div[dir="auto"]'))) continue;
+      if (!exactStatus(a.getAttribute('href'))) continue;
+      if (!/\d:\d/.test((t || a).textContent || '')) { if (t) return null; continue; }
       let node = a.parentElement;
       while (node && node !== art && node.children.length === 1) node = node.parentElement;
       return node && node !== art ? node : null;
@@ -534,17 +598,31 @@ const Xdom = (function () {
     return readItems(root).some((i) => i.id === id);
   }
 
+  // O post focal da página de um post: `article[tabindex="-1"]` (antigo) ou o article que tem o link do próprio post marcado como
+  // página atual (`a[data-status=active][aria-current=page]` com /usuario/status/ID; os links de perfil também levam essas marcas,
+  // por isso o href tem de ser de post).
+  function focalArticle(col) {
+    const old = col.querySelector('article[tabindex="-1"]');
+    if (old) return old;
+    for (const a of col.querySelectorAll('a[data-status="active"][href*="/status/"], a[aria-current="page"][href*="/status/"]')) {
+      if (!exactStatus(a.getAttribute('href'))) continue;
+      const art = a.closest('article');
+      if (art && !inOther(art, a)) return art;
+    }
+    return null;
+  }
+
   // O post pedido está na página? Devolve o id com que ele aparece (ou null). Além do id exato, aceita: um link para o post
-  // dentro da conversa (o X liga as versões de um post editado) e o post focal (`article[tabindex="-1"]`) do mesmo autor, que é o
+  // dentro da conversa (o X liga as versões de um post editado) e o post focal do mesmo autor, que é o
   // que o X mostra quando o id pedido é de uma versão antiga.
   function statusPresent(root, id, author) {
     if (hasStatus(root, id)) return id;
-    const col = root.querySelector('[data-testid="primaryColumn"]') || root;
+    const col = column(root);
     for (const art of articles(col)) {
       if (art.querySelector('a[href*="/status/' + id + '"]')) { const it = parseArticle(art); if (it) return it.id; }
     }
     if (author) {
-      const focal = col.querySelector('article[tabindex="-1"]');
+      const focal = focalArticle(col);
       const it = focal && parseArticle(focal);
       if (it && it.author.toLowerCase() === String(author).toLowerCase()) return it.id;
     }
@@ -578,14 +656,14 @@ const Xdom = (function () {
     }
   }
 
-  // Esqueleto estrutural SEM TEXTO: tags, data-testid, role, padrão de href mascarado.
+  // Esqueleto estrutural SEM TEXTO: tags, data-testid e atributos semânticos do X, role, padrão de href mascarado.
   function skeleton(el, depth, ctx) {
     depth = depth || 0;
     ctx = ctx || { n: 0 };
     if (!el || ctx.n >= 400 || depth > 14) return '';
     ctx.n++;
     let line = '  '.repeat(depth) + el.tagName.toLowerCase();
-    for (const a of ['data-testid', 'role', 'data-nx-grid', 'data-nx-flat', 'data-nx-media', 'data-nx-fit', 'data-nx-wide']) {
+    for (const a of ['data-testid', 'role', 'data-status', 'aria-current', 'data-engagement-action', 'data-post-avatar', 'data-slot', 'data-top-chrome', 'data-bottom-bar', 'data-not-found', 'data-nx-grid', 'data-nx-flat', 'data-nx-media', 'data-nx-fit', 'data-nx-wide']) {
       const v = el.getAttribute(a);
       if (v) line += ' ' + a + '=' + v;
     }
@@ -602,11 +680,13 @@ const Xdom = (function () {
 
   // ---- barra de navegação inferior do X (mobile) ----
   // Reconhecida pelo comportamento, não por classe: um <nav> dentro de um contêiner position:fixed colado
-  // no rodapé e largo. Assim não depende de idioma nem de CSS gerado.
+  // no rodapé e largo (fixed no X antigo, sticky no novo; este ainda marca o <nav> com `data-bottom-bar`). Assim não depende
+  // de idioma nem de CSS gerado.
   function fixedAncestor(el, win) {
     const stop = win.document.body;
     for (let n = el; n && n !== stop && n !== win.document.documentElement; n = n.parentElement) {
-      if (win.getComputedStyle(n).position === 'fixed') return n;
+      const pos = win.getComputedStyle(n).position;
+      if (pos === 'fixed' || pos === 'sticky') return n; // o X novo prende a barra de baixo com `sticky`
     }
     return null;
   }
@@ -635,7 +715,7 @@ const Xdom = (function () {
       if (el.children.length || !APP_BANNER_RE.test((el.textContent || '').trim())) continue;
       let best = null;
       for (let n = el; n && n.parentElement && n !== win.document.body; n = n.parentElement) {
-        if (n.querySelector('article, [data-testid="primaryColumn"], [data-testid="cellInnerDiv"], main')) break;
+        if (n.querySelector('article, [data-testid="primaryColumn"], [data-testid="cellInnerDiv"], li[data-index], main')) break;
         const r = n.getBoundingClientRect();
         if (r.height > 160) break;
         if (r.width >= vw * 0.9) best = n;
@@ -685,7 +765,22 @@ const Xdom = (function () {
     '[' + FLAT_ATTR + ']{display:contents!important}' +
     '[' + GRID_ATTR + ']>*,[' + FLAT_ATTR + ']>*{grid-column:1}' +
     '[' + MEDIA_ATTR + ']{grid-column:2!important;grid-row:1 / span 30;justify-self:stretch;min-width:0}';
-  const MEDIA_SEL = '[data-testid="tweetPhoto"],[data-testid="videoPlayer"],[data-testid="videoComponent"],[data-testid="card.wrapper"],a[href*="/photo/"],img[src*="pbs.twimg.com/media"]';
+  const MEDIA_SEL = '[data-testid="tweetPhoto"],[data-testid="videoPlayer"],[data-testid="videoComponent"],[data-testid="card.wrapper"],[data-slot="xds-context-menu-trigger"],a[data-engagement-action="media"],a[href*="/photo/"],video,img[src*="pbs.twimg.com/media"]';
+
+  // Texto do post e cabeçalho (nome do autor): âncoras do layout. Antigo: data-testid. Novo: o texto é um `div[dir=auto]` fora
+  // de links/botões/barra de ações, e o nome é o link de perfil que contém um `div[dir=auto]`.
+  function textEls(scope) {
+    const old = Array.from(scope.querySelectorAll('[data-testid="tweetText"]'));
+    if (old.length) return old;
+    return Array.from(scope.querySelectorAll('div[dir="auto"]')).filter((d) => !d.closest('a, button, [role="group"]'));
+  }
+  function headEls(scope) {
+    const old = Array.from(scope.querySelectorAll('[data-testid="User-Name"]'));
+    if (old.length) return old;
+    return Array.from(scope.querySelectorAll('a[href] > div[dir="auto"]'))
+      .map((d) => d.parentElement)
+      .filter((a) => C().parseProfileHref(a.getAttribute('href'), ORIGIN));
+  }
 
   // Nenhuma mídia passa da altura da tela (menos a barra do notiXias): o bloco é reduzido com `zoom` (encolhe largura E
   // altura na mesma proporção, qualquer que seja a forma como o X dimensiona a caixa). Ajusta pela medida real, no máximo
@@ -725,7 +820,7 @@ const Xdom = (function () {
     const lines = [];
     // Posts com a barra de ações por cima do texto vêm primeiro (os de "Descubra mais" estão longe do topo da página).
     const overlaps = (art) => {
-      const t = art.querySelector('[data-testid="tweetText"]');
+      const t = textEls(art)[0];
       const g = art.querySelector('[role="group"]');
       return !!(t && g && g.getBoundingClientRect().top < t.getBoundingClientRect().bottom - 2);
     };
@@ -738,8 +833,8 @@ const Xdom = (function () {
       const block = art.querySelector('[' + MEDIA_ATTR + ']');
       const chain = [];
       for (let n = own; n && n !== art; n = n.parentElement) chain.push(tag(n));
-      lines.push('post ' + i + (overlaps(art) ? ' [AÇÕES SOBRE O TEXTO]' : '') + ': mídias=' + medias.length + ' própria=' + tag(own) + ' texto=' + !!art.querySelector('[data-testid="tweetText"]') +
-        ' nome=' + !!art.querySelector('[data-testid="User-Name"]') + ' grade=' + !!grid + ' bloco=' + !!block);
+      lines.push('post ' + i + (overlaps(art) ? ' [AÇÕES SOBRE O TEXTO]' : '') + ': mídias=' + medias.length + ' própria=' + tag(own) + ' texto=' + !!textEls(art).length +
+        ' nome=' + !!headEls(art).length + ' grade=' + !!grid + ' bloco=' + !!block);
       lines.push('  cadeia da mídia (de baixo p/ cima): ' + chain.join(' < '));
       if (grid) lines.push('  grade ' + tag(grid) + ' display=' + win.getComputedStyle(grid).display + ' cols=' + win.getComputedStyle(grid).gridTemplateColumns + ' rect=' + rect(grid));
       if (block) lines.push('  bloco rect=' + rect(block) + ' col=' + win.getComputedStyle(block).gridColumnStart + ' estilo-largura=' + block.style.width);
@@ -749,10 +844,10 @@ const Xdom = (function () {
         walk(grid);
         items.slice(0, 14).forEach((c, k) => {
           const cs = win.getComputedStyle(c);
-          lines.push('  item ' + k + ' ' + tag(c) + (c.querySelector('[data-testid="tweetText"]') ? ' (texto)' : '') + (c.querySelector('[role="group"]') ? ' (ações)' : '') +
+          lines.push('  item ' + k + ' ' + tag(c) + (textEls(c).length ? ' (texto)' : '') + (c.querySelector('[role="group"]') ? ' (ações)' : '') +
             ' rect=' + rect(c) + ' pos=' + cs.position + ' h=' + cs.height + ' maxH=' + cs.maxHeight + ' ov=' + cs.overflow + ' mt=' + cs.marginTop + ' row=' + cs.gridRowStart + ' col=' + cs.gridColumnStart + ' filhos=' + c.children.length);
         });
-        const t = art.querySelector('[data-testid="tweetText"]');
+        const t = textEls(art)[0];
         const g = art.querySelector('[role="group"]');
         lines.push('  tweetText rect=' + rect(t) + ' | ações rect=' + rect(g));
       }
@@ -772,7 +867,7 @@ const Xdom = (function () {
     }
     ensureStyle(doc);
     doc.documentElement.setAttribute(LAND_ATTR, '1');
-    const col = root.querySelector('[data-testid="primaryColumn"]');
+    const col = root.querySelector('[data-testid="primaryColumn"]') || root.querySelector('main');
     if (col) for (let n = col; n && n !== doc.body; n = n.parentElement) if (!n.hasAttribute(WIDE_ATTR)) n.setAttribute(WIDE_ATTR, '1');
     // Todo tweet com mídia da página (o principal, as respostas e o post citado dentro de um) ganha o mesmo layout.
     let built = false;
@@ -795,13 +890,13 @@ const Xdom = (function () {
     const own = (n) => {
       if (quoted) return true;
       for (let l = n.closest('[role="link"]'); l && scope.contains(l) && l !== scope; l = l.parentElement && l.parentElement.closest('[role="link"]')) {
-        if (l.querySelector('[data-testid="tweetText"],[data-testid="User-Name"]')) return false;
+        if (textEls(l).length || headEls(l).length) return false;
       }
       return true;
     };
     const media = Array.from(scope.querySelectorAll(MEDIA_SEL)).find(own);
-    const text0 = Array.from(scope.querySelectorAll('[data-testid="tweetText"]')).find(own);
-    const head0 = Array.from(scope.querySelectorAll('[data-testid="User-Name"]')).find(own);
+    const text0 = textEls(scope).find(own);
+    const head0 = headEls(scope).find(own);
     // Post só com foto/vídeo não tem texto: o cabeçalho serve de âncora (e vice-versa).
     const text = text0 || head0;
     const head = head0 || text0;
@@ -830,13 +925,13 @@ const Xdom = (function () {
   const SANS = 'TwitterChirp, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif';
 
   function topBarOf(root, win) {
-    const marker = root.querySelector('[data-testid="TopNavBar"]') || root.querySelector('[data-testid="app-bar-back"]');
+    const marker = root.querySelector('[data-testid="TopNavBar"]') || root.querySelector('[data-testid="app-bar-back"]') || root.querySelector('[data-top-chrome]');
     if (!marker) return null;
     let outer = null; // o maior ancestral fixo/sticky
     let small = null; // sem fixo: o maior ancestral que ainda é uma faixa
     for (let el = marker; el && el.tagName !== 'BODY' && el !== root.documentElement; el = el.parentElement) {
       if (el.hasAttribute(HEADER_ATTR)) return null; // é a nossa
-      if (el.querySelector('article, [data-testid="primaryColumn"], nav[role="navigation"], [data-testid="BottomBar"]')) break;
+      if (el.querySelector('article, [data-testid="primaryColumn"], nav[role="navigation"], nav[data-bottom-bar], [data-testid="BottomBar"]')) break;
       const pos = win.getComputedStyle(el).position;
       if (pos === 'fixed' || pos === 'sticky') outer = el;
       const h = el.getBoundingClientRect ? el.getBoundingClientRect().height : 0;
@@ -851,7 +946,7 @@ const Xdom = (function () {
   // fonte que NÃO seja a padrão do navegador (serifada).
   function pickTextStyle(col, marker, win) {
     const candidates = [
-      col.querySelector('[data-testid="tweetText"] span'),
+      (textEls(col)[0] || col).querySelector('span'),
       col.querySelector('article span'),
       col.querySelector('span'),
       marker && marker.querySelector('span'),
@@ -866,7 +961,7 @@ const Xdom = (function () {
 
   function setHeaderStatic(root, win) {
     const doc = root.ownerDocument || root;
-    const col = root.querySelector('[data-testid="primaryColumn"]');
+    const col = root.querySelector('[data-testid="primaryColumn"]') || root.querySelector('main');
     if (!col) return 0;
     ensureStyle(doc);
     const found = topBarOf(root, win);
@@ -875,7 +970,7 @@ const Xdom = (function () {
     if (found) {
       found.bar.setAttribute(HIDE_ATTR, '1');
       if (!own) {
-        const heading = found.marker.querySelector('h2[role="heading"], [role="heading"]') || found.bar.querySelector('h2[role="heading"], [role="heading"]');
+        const heading = found.marker.querySelector('h2[role="heading"], [role="heading"], h2') || found.bar.querySelector('h2[role="heading"], [role="heading"], h2');
         const title = ((heading && heading.textContent) || '').trim() || 'Post';
         own = doc.createElement('div');
         own.setAttribute(HEADER_ATTR, '1');
@@ -937,7 +1032,7 @@ const Xdom = (function () {
   }
 
   // ---- página de post que não existe mais ----
-  // O X mostra "Esta página não existe" (data-testid="error-detail") ou um estado vazio (conta suspensa/protegida), ou uma
+  // O X mostra "Esta página não existe" (data-testid="error-detail", ou `[data-not-found]` na versão nova) ou um estado vazio (conta suspensa/protegida), ou uma
   // célula avisando que o post foi excluído/está indisponível. Texto só vale FORA dos posts (a recomendação de outros posts
   // pode conter qualquer frase) e só quando o post pedido não está na tela (quem chama confere isso antes).
   // O post apagado aparece também como um <article> SEM link de post ("Este post está indisponível"). Erro passageiro do X
@@ -945,11 +1040,12 @@ const Xdom = (function () {
   const MISSING_RE = /(foi exclu[ií]d|n[ãa]o existe|indispon[ií]vel|n[ãa]o est[áa] dispon[ií]vel|was deleted|doesn.t exist|does not exist|is unavailable|not available)/i;
   const RETRY_RE = /(algo deu errado|tente (de novo|novamente)|recarregar|something went wrong|try again|retry|reload)/i;
   function pageMissing(root) {
-    const col = root.querySelector('[data-testid="primaryColumn"]') || root;
-    const err = col.querySelector('[data-testid="error-detail"]');
+    const col = column(root);
+    // Versão nova: a página inexistente é um bloco `[data-not-found]` ("Hm, esta página não existe").
+    const err = col.querySelector('[data-testid="error-detail"], [data-not-found]');
     if (err && !RETRY_RE.test((err.textContent || '').slice(0, 400))) return true;
     if (col.querySelector('[data-testid="emptyState"]')) return true;
-    for (const cell of col.querySelectorAll('[data-testid="cellInnerDiv"]')) {
+    for (const cell of col.querySelectorAll(CELL_SEL)) {
       const art = cell.querySelector('article');
       if (art && primaryStatus(art)) continue;
       const t = (cell.textContent || '').slice(0, 400);
@@ -1044,11 +1140,27 @@ const Xdom = (function () {
   // ---- "Mostrar mais" do texto dos posts (página de um post) ----
   // Posts longos vêm cortados com um botão "Mostrar mais" que expande no próprio lugar. Devolve os botões ainda
   // fechados de TODOS os posts da conversa (originais acima, o aberto e as respostas), na coluna principal.
+  // Versão nova: o botão fica DENTRO do bloco de texto do próprio post (`div[dir=auto] > ... > button`, texto curto, sem aria-label
+  // nem aria-expanded). O texto do post não tem outro botão.
+  function showMoreOf(art) {
+    const old = art.querySelector('[data-testid="tweet-text-show-more-link"]');
+    if (old) return old;
+    for (const t of textEls(art)) {
+      if (inOther(art, t)) continue;
+      for (const b of t.querySelectorAll('button')) {
+        if (b.hasAttribute('aria-label') && b.getAttribute('aria-label')) continue;
+        const txt = (b.textContent || '').trim();
+        if (txt && txt.length <= 30 && b.getAttribute('aria-expanded') !== 'true') return b;
+      }
+    }
+    return null;
+  }
+
   function findTextMoreButtons(root) {
-    const scope = root.querySelector('[data-testid="primaryColumn"]') || root;
+    const scope = column(root);
     const out = [];
-    for (const art of scope.querySelectorAll('article[data-testid="tweet"]')) {
-      const more = art.querySelector('[data-testid="tweet-text-show-more-link"]');
+    for (const art of articles(scope)) {
+      const more = showMoreOf(art);
       if (more) out.push(more);
     }
     return out;
@@ -1086,17 +1198,63 @@ const Xdom = (function () {
     }
   }
 
+  // Versão nova (sem User-Name): o link do horário é um link de post EXATO fora do texto, da barra de ações e do citado.
+  // No feed e nas respostas ele mostra só a idade ("11 h"): é escondido e a idade nossa entra no mesmo lugar. No post em foco
+  // o link está na linha da data (com ":"), que fica como está, e a idade vai ao fim da linha do nome/@ do cabeçalho.
+  function ownTimeLink(art) {
+    for (const a of art.querySelectorAll('a[href*="/status/"]')) {
+      if (a.getAttribute('aria-hidden') === 'true' || inOther(art, a) || a.closest('[role="group"], div[dir="auto"]')) continue;
+      if (exactStatus(a.getAttribute('href'))) return a;
+    }
+    return null;
+  }
+
+  function setAgeNew(art, label, doc, win) {
+    const link = ownTimeLink(art);
+    const compact = link && !/\d:\d/.test(link.textContent || '') ? link : null;
+    let target = null;
+    let ref = link;
+    if (compact && compact.parentElement) {
+      target = compact.parentElement;
+    } else {
+      const head = headEls(art)[0]; // link do nome: o pai é o span do nome, e o avô, a linha com nome e @
+      target = head && head.parentElement && head.parentElement.parentElement;
+      ref = head;
+    }
+    if (!target) return false;
+    let sp = art.querySelector('[data-nx-age]');
+    if (!sp) {
+      sp = doc.createElement('span');
+      sp.setAttribute('data-nx-age', '1');
+      const cs = ref && win && win.getComputedStyle ? win.getComputedStyle(ref.querySelector('[dir]') || ref) : null;
+      sp.style.cssText =
+        'margin-left:4px;white-space:nowrap;flex:none;font-weight:400;' +
+        (cs && cs.fontFamily ? 'font-family:' + cs.fontFamily + ';' : '') +
+        (cs && cs.fontSize ? 'font-size:' + cs.fontSize + ';' : '') +
+        (compact && cs && cs.color ? 'color:' + cs.color + ';' : 'color:rgb(113,118,123);');
+    }
+    if (compact) compact.setAttribute(HIDE_ATTR, '1');
+    if (sp.parentElement !== target) target.append(sp);
+    const text = (compact ? '' : '· ') + label;
+    if (sp.textContent !== text) sp.textContent = text;
+    return true;
+  }
+
   function setAges(root, win, nowMs) {
     ensureStyle(root.ownerDocument || root);
     const doc = root.ownerDocument || root;
-    const scope = root.querySelector('[data-testid="primaryColumn"]') || root;
+    const scope = column(root);
     let n = 0;
-    for (const art of scope.querySelectorAll('article[data-testid="tweet"]')) {
+    for (const art of articles(scope)) {
       const un = art.querySelector('[data-testid="User-Name"]');
       const it = parseArticle(art);
-      if (!un || !it) continue;
+      if (!it) continue;
       const label = C().ageLabel(it.id, nowMs);
       if (!label) continue;
+      if (!un) {
+        if (setAgeNew(art, label, doc, win)) n++;
+        continue;
+      }
       const link = un.querySelector('a[href^="/"]');
       const nameRow = link && link.firstElementChild;
       const handleInner = un.children[1] && un.children[1].firstElementChild;
@@ -1132,9 +1290,9 @@ const Xdom = (function () {
   // Botões que preenchem uma LACUNA entre posts: célula sem post, sem usuário, sem links e com UM botão de texto
   // curto que bate em GAP_RE. Só os que estão na tela (o X carrega a lacuna ao rolar até ela).
   function findGapButtons(root, win) {
-    const scope = root.querySelector('[data-testid="primaryColumn"]') || root;
+    const scope = column(root);
     const out = [];
-    for (const cell of scope.querySelectorAll('[data-testid="cellInnerDiv"]')) {
+    for (const cell of scope.querySelectorAll(CELL_SEL)) {
       if (cell.querySelector('article, [data-testid="UserCell"], a[href]')) continue;
       const btns = Array.from(cell.querySelectorAll('button, [role="button"]')).filter(
         (b) => !/-(un)?follow$/.test(b.getAttribute('data-testid') || '')
@@ -1161,13 +1319,31 @@ const Xdom = (function () {
     return null;
   }
 
+  // Botão "Voltar" da barra do topo (antigo: data-testid app-bar-back; novo: botão com aria-label de voltar na `[data-top-chrome]`).
+  const BACK_RE = /^(voltar|back|volver|retour|zur[uü]ck|indietro)\b/i;
+  function isBackButton(el) {
+    if (!el || !el.closest) return false;
+    if (el.closest('[data-testid="app-bar-back"]')) return true;
+    const b = el.closest('[data-top-chrome] button, [data-top-chrome] [role="button"], [data-top-chrome] a');
+    return !!(b && BACK_RE.test(b.getAttribute('aria-label') || ''));
+  }
+
+  // Botão "Compartilhar" da barra de ações de um post (novo: data-engagement-action=share; antigo: aria-label no grupo de ações).
+  const SHARE_RE = /compartilh|share/i;
+  function isShareButton(el) {
+    const b = el && el.closest && el.closest('button, [role="button"]');
+    if (!b) return false;
+    if (b.getAttribute('data-engagement-action') === 'share') return true;
+    return !!(b.closest('[role="group"]') && SHARE_RE.test(b.getAttribute('aria-label') || ''));
+  }
+
   function isLoginPath(pathname) {
     return /^\/(i\/flow\/login|login)(\/|$)/.test(pathname || '');
   }
 
   return {
     articles, parseArticle, readItems, threadLinks, pageItems, findDateRow, hasStatus, hasArticles,
-    selectTab, skeleton, isLoginPath, findBottomBars, findAppBanners, setBottomBarsHidden, setLandscapeLayout, layoutDebug, setAges, findTextMoreButtons, visibleVideo, controlsVisible, applyPlaybackRate, pageMissing, statusPresent, setHeaderStatic, videoFullscreenActive, disableCaptions, findGapButtons, findNewPostsPill,
+    selectTab, skeleton, isLoginPath, findBottomBars, findAppBanners, setBottomBarsHidden, setLandscapeLayout, layoutDebug, setAges, findTextMoreButtons, visibleVideo, controlsVisible, applyPlaybackRate, pageMissing, statusPresent, focalArticle, isBackButton, isShareButton, setHeaderStatic, videoFullscreenActive, disableCaptions, findGapButtons, findNewPostsPill,
   };
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = Xdom;
@@ -2155,7 +2331,7 @@ if (typeof module !== 'undefined' && module.exports) module.exports = Ui;
 // main: orquestração no navegador (GM_*, navegação, fases). Não é coberto por testes unitários;
 // ver o checklist manual em docs/STATUS.md.
 async function startApp() {
-  const NX_VERSION = '0.22.0'; // trocado na montagem (build.js)
+  const NX_VERSION = '0.23.0'; // trocado na montagem (build.js)
   const DEFAULTS = {
     apiBaseUrl: 'http://localhost:8010',
     apiKey: '',
@@ -3809,11 +3985,11 @@ async function startApp() {
     if (!t || !t.closest || t.closest('[id^="notixias"]')) return;
     if (appRole === 'detached') {
       // Na tela por cima, a seta "voltar" do X na primeira página levaria ao início: volta à fila.
-      if (t.closest('[data-testid="app-bar-back"]')) { e.preventDefault(); e.stopPropagation(); e.stopImmediatePropagation(); appCall('nx_back', {}); }
+      if (Xdom.isBackButton(t)) { e.preventDefault(); e.stopPropagation(); e.stopImmediatePropagation(); appCall('nx_back', {}); }
       return;
     }
     if (appRole !== 'active') return;
-    if (t.closest('[data-testid="app-bar-back"]')) { selfNavAt = Date.now(); return; }
+    if (Xdom.isBackButton(t)) { selfNavAt = Date.now(); return; }
     const a = t.closest('a[href]');
     if (!a || !isEntryPath()) return;
     let u;
@@ -3825,12 +4001,10 @@ async function startApp() {
 
   // No app, o botão de compartilhar de um post abre direto a folha de compartilhar do celular (o app troca o `navigator.share`,
   // que o WebView não tem) com o link do post, em vez do menu do X que só copia o link.
-  const SHARE_RE = /compartilh|share/i;
   window.addEventListener('click', (e) => {
     if (!inApp || cfg.bot || typeof navigator.share !== 'function' || !navigator.share.__nx) return;
-    const b = e.target && e.target.closest && e.target.closest('button,[role="button"]');
-    if (!b || !b.closest('[role="group"]') || !SHARE_RE.test(b.getAttribute('aria-label') || '')) return;
-    const art = b.closest('article');
+    if (!Xdom.isShareButton(e.target)) return;
+    const art = e.target.closest('article');
     const post = art && Xdom.parseArticle(art);
     if (!post) return;
     e.preventDefault(); e.stopPropagation(); e.stopImmediatePropagation();

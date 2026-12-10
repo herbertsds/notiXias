@@ -15,6 +15,8 @@ Procedimento executado em 2026-10-04. Nada do outro projeto do servidor (`contag
 | Segredos | `.env` do servidor (permissão 600, fora do Git) e `.secrets/api_key.txt` (a chave em claro) |
 | Backup | `scripts/backup.sh` + cron diário às 03:30; destino `~/backups/notixias`, retenção 14 |
 
+Fuso: os containers `api` e `robot` rodam com `TZ=America/Sao_Paulo` (logs e `date` em Brasília); o banco continua em UTC e a agenda do robô usa `ZoneInfo` explícito, então nada gravado muda.
+
 ## Subir / atualizar
 
 ```bash

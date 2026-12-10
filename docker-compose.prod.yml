@@ -33,6 +33,7 @@ services:
     restart: unless-stopped
     environment:
       ENV: prod
+      TZ: America/Sao_Paulo   # só logs/date do processo; o banco segue em UTC
       MONGO_URL: mongodb://${MONGO_ROOT_USER}:${MONGO_ROOT_PASSWORD}@mongo:27017/?authSource=admin
       MONGO_DB: ${MONGO_DB:-notixias}
       API_KEY_HASH: ${API_KEY_HASH}
@@ -66,6 +67,7 @@ services:
     user: "${ROBOT_UID:-1000}:${ROBOT_GID:-1000}"
     environment:
       HOME: /tmp
+      TZ: America/Sao_Paulo   # só logs/date do processo; a agenda já usa ZoneInfo explícito
       API_BASE_URL: http://api:8000
       API_KEY_FILE: /run/secrets/api_key
       DATA_DIR: /data

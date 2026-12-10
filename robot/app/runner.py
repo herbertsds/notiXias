@@ -141,7 +141,12 @@ async def run_once(
             await route_hook(context)
         page = await context.new_page()
         console: list[str] = []
-        page.on("console", lambda m: console.append(f"{m.type}: {m.text[:200]}"))
+        def _on_console(m):
+            line = f"{m.type}: {m.text[:200]}"
+            console.append(line)
+            if "[notixias]" in m.text:
+                log.info("console: %s", m.text[:300])
+        page.on("console", _on_console)
         page.on("pageerror", lambda e: console.append(f"pageerror: {str(e)[:300]}"))
         try:
             await page.goto(start_url, wait_until="domcontentloaded", timeout=60_000)

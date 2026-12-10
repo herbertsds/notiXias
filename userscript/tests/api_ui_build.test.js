@@ -298,11 +298,10 @@ test('bundle: nenhuma ação de escrita no X (curtir/repostar/seguir/postar)', (
   assert.ok(!/data-testid=["']?(like|unlike|retweet|unretweet|follow|unfollow|tweetButton)/.test(src));
 });
 
-test('bundle: os únicos cliques programáticos são os esperados (aba por posição e por texto, lacuna "Mostrar mais", "Ver novos posts", "Mostrar mais" do texto dos posts, "Desativar legendas")', () => {
+test('bundle: os únicos cliques programáticos são os esperados (aba realClick + fallback, lacuna "Mostrar mais", "Ver novos posts", "Mostrar mais" do texto dos posts, "Desativar legendas")', () => {
   const clicks = bundle().split('\n').filter((l) => /\.click\(\)/.test(l) && !l.trim().startsWith('//')).map((l) => l.trim());
-  assert.equal(clicks.length, 6, clicks.join('\n'));
-  assert.ok(clicks.some((l) => /tab\.click\(\)/.test(l)), 'aba do feed');
-  assert.ok(clicks.some((l) => /tabs\[index\]\.click\(\)/.test(l)), 'aba do feed por texto (alternativa)');
+  assert.equal(clicks.length, 5, clicks.join('\n'));
+  assert.ok(clicks.some((l) => /el\.click\(\)/.test(l)), 'realClick fallback');
   assert.ok(clicks.some((l) => /pill\.click\(\)/.test(l)), 'Ver novos posts');
   assert.ok(clicks.some((l) => /b\.click\(\)/.test(l)), 'botão "Desativar legendas" do player (legendas desligadas por padrão)');
   assert.ok(!clicks.some((l) => /g\.button\.click\(\)|back\.click\(\)/.test(l)), 'nada de tela cheia/voltar do vídeo');

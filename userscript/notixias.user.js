@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         notiXias
 // @namespace    notixias
-// @version      0.23.1
-// @description  Leitor sequencial da timeline do X com posição salva (uso pessoal). v0.23.1
+// @version      0.23.2
+// @description  Leitor sequencial da timeline do X com posição salva (uso pessoal). v0.23.2
 // @match        https://x.com/*
 // @match        https://twitter.com/*
 // @run-at       document-idle
@@ -633,6 +633,20 @@ const Xdom = (function () {
     return articles(root).length > 0;
   }
 
+  // Simula um clique real (pointer + mouse + click) para disparar handlers React.
+  function realClick(el) {
+    if (typeof PointerEvent === 'undefined') { el.click(); return; }
+    var opts = { bubbles: true, cancelable: true, view: window };
+    var rect = el.getBoundingClientRect();
+    var pos = { clientX: rect.left + rect.width / 2, clientY: rect.top + rect.height / 2 };
+    el.dispatchEvent(new PointerEvent('pointerdown', Object.assign({}, opts, pos)));
+    el.dispatchEvent(new MouseEvent('mousedown', Object.assign({}, opts, pos)));
+    el.dispatchEvent(new PointerEvent('pointerup', Object.assign({}, opts, pos)));
+    el.dispatchEvent(new MouseEvent('mouseup', Object.assign({}, opts, pos)));
+    el.dispatchEvent(new PointerEvent('click', Object.assign({}, opts, pos)));
+    el.dispatchEvent(new MouseEvent('click', Object.assign({}, opts, pos)));
+  }
+
   // Seleciona a aba por POSIÇÃO (independe de idioma).
   function selectTab(root, index) {
     const tl = root.querySelector('[role="tablist"]');
@@ -640,7 +654,7 @@ const Xdom = (function () {
     const tab = tl.querySelectorAll('[role="tab"]')[index];
     if (!tab) return { found: false, clicked: false };
     if (tab.getAttribute('aria-selected') === 'true') return { found: true, clicked: false };
-    tab.click();
+    realClick(tab);
     return { found: true, clicked: true };
   }
 
@@ -663,7 +677,7 @@ const Xdom = (function () {
     const index = tabs.findIndex((t) => re.test((t.textContent || '').replace(/\s+/g, ' ').trim()));
     if (index < 0) return { found: false, clicked: false, index: -1 };
     if (tabs[index].getAttribute('aria-selected') === 'true') return { found: true, clicked: false, index };
-    tabs[index].click();
+    realClick(tabs[index]);
     return { found: true, clicked: true, index };
   }
 
@@ -2354,7 +2368,7 @@ if (typeof module !== 'undefined' && module.exports) module.exports = Ui;
 // main: orquestração no navegador (GM_*, navegação, fases). Não é coberto por testes unitários;
 // ver o checklist manual em docs/STATUS.md.
 async function startApp() {
-  const NX_VERSION = '0.23.1'; // trocado na montagem (build.js)
+  const NX_VERSION = '0.23.2'; // trocado na montagem (build.js)
   const DEFAULTS = {
     apiBaseUrl: 'http://localhost:8010',
     apiKey: '',

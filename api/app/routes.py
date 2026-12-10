@@ -164,6 +164,11 @@ def get_deep_last(request: Request, mode: Literal["deep", "profiles"] = "deep"):
     return svc.deep_last(_db(request), mode)
 
 
+@router.get("/runs/deep-frontier")
+def get_deep_frontier(request: Request):
+    return svc.deep_frontier(_db(request))
+
+
 @router.get("/robot/policy")
 def get_robot_policy(request: Request):
     return svc.robot_policy(_db(request))

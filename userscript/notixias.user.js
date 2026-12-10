@@ -503,6 +503,28 @@ const Xdom = (function () {
     return null;
   }
 
+  // Anúncio ("Promovido"/"Promoted"/"Ad"): o X marca com um rótulo de TEXTO (folha <span>/<div>/<a>) ou aria-label, fora do
+  // post citado, do nome do autor (User-Name / link de perfil) e do corpo do post (um autor chamado "Ad" ou um texto "Ad"
+  // não são anúncio). Sem depender de classe CSS. O `placementTracking` (data-testid antigo) só existe em anúncios.
+  const PROMO_RE = /^(promovido|promoted|ad|an[uú]ncio|patrocinado)$/i;
+  function isPromoted(art) {
+    if (art.querySelector('[data-testid="placementTracking"]') || art.closest('[data-testid="placementTracking"]')) return true;
+    const bodies = textEls(art).filter((t) => !inOther(art, t));
+    for (const el of art.querySelectorAll('span, div, a, [aria-label]')) {
+      if (inOther(art, el)) continue;
+      const label = el.getAttribute('aria-label');
+      const byLabel = !!(label && PROMO_RE.test(label.trim()));
+      const byText = !el.children.length && !!el.textContent && PROMO_RE.test(el.textContent.trim());
+      if (!byLabel && !byText) continue;
+      if (el.closest('[data-testid="User-Name"], [data-testid="tweetText"]')) continue;
+      const link = el.closest('a[href]');
+      if (link && C().parseProfileHref(link.getAttribute('href'), ORIGIN)) continue; // nome/@ do autor
+      if (bodies.some((t) => t.contains(el))) continue;
+      return true;
+    }
+    return false;
+  }
+
   function parseArticle(art) {
     const st = primaryStatus(art);
     if (!st) return null; // anúncios e cartões sem link de post caem aqui
@@ -510,7 +532,7 @@ const Xdom = (function () {
     const reposter = rp ? rp.handle : null;
     const sc = art.querySelector('[data-testid="socialContext"]');
     const label = sc ? sc.textContent || '' : contextBefore(art).text;
-    return {
+    const it = {
       pinned: !rp && /fixad|pinned/i.test(label),
       id: st.id,
       author: st.author,
@@ -519,6 +541,8 @@ const Xdom = (function () {
       key: C().appearanceKey(st.id, reposter),
       url: ORIGIN + '/' + st.author + '/status/' + st.id,
     };
+    if (isPromoted(art)) it.promoted = true; // só presente em anúncios
+    return it;
   }
 
   // Uma conversa do feed é ligada por uma LINHA VERTICAL entre as fotos de perfil: a célula de cima tem a linha chegando
@@ -544,14 +568,24 @@ const Xdom = (function () {
     return { linkPrev, linkNext };
   }
 
-  // Posts visíveis, em ordem de DOM.
-  function readItems(root) {
-    const out = [];
+  // Posts visíveis, em ordem de DOM, e a contagem dos <article> que não viraram post: `failed` (sem link de post
+  // reconhecido, e não é anúncio) e `promoted` (anúncio sem link de post).
+  function readItemsEx(root) {
+    const items = [];
+    let failed = 0;
+    let promoted = 0;
     for (const art of articles(root)) {
       const it = parseArticle(art);
-      if (it) out.push(Object.assign(it, threadLinks(art)));
+      if (it) items.push(Object.assign(it, threadLinks(art)));
+      else if (isPromoted(art)) promoted++;
+      else failed++;
     }
-    return out;
+    return { items, failed, promoted };
+  }
+
+  // Posts visíveis, em ordem de DOM.
+  function readItems(root) {
+    return readItemsEx(root).items;
   }
 
   // Posts da CONVERSA de uma página de post (cadeia acima, focal, respostas), únicos por ID, em ordem de DOM.
@@ -669,6 +703,14 @@ const Xdom = (function () {
       selected: t.getAttribute('aria-selected') === 'true',
     }));
     return { found: true, tabs };
+  }
+
+  // Texto (aparado) da aba selecionada (`aria-selected="true"`) da primeira lista de abas; null se não há lista ou aba selecionada.
+  function selectedTabText(root) {
+    const tl = root.querySelector('[role="tablist"]');
+    if (!tl) return null;
+    const tab = Array.from(tl.querySelectorAll('[role="tab"]')).find((t) => t.getAttribute('aria-selected') === 'true');
+    return tab ? (tab.textContent || '').replace(/\s+/g, ' ').trim() : null;
   }
 
   // Alternativa à seleção por posição: a primeira aba cujo texto casa com `re` (ex.: /following|seguindo/i).
@@ -1381,7 +1423,7 @@ const Xdom = (function () {
   }
 
   return {
-    articles, parseArticle, readItems, threadLinks, pageItems, findDateRow, hasStatus, hasArticles,
+    articles, parseArticle, readItems, readItemsEx, selectedTabText, threadLinks, pageItems, findDateRow, hasStatus, hasArticles,
     selectTab, tabsInfo, selectTabByText, skeleton, isLoginPath, findBottomBars, findAppBanners, setBottomBarsHidden, setLandscapeLayout, layoutDebug, setAges, findTextMoreButtons, visibleVideo, controlsVisible, applyPlaybackRate, pageMissing, statusPresent, focalArticle, isBackButton, isShareButton, setHeaderStatic, videoFullscreenActive, disableCaptions, findGapButtons, findNewPostsPill,
   };
 })();
@@ -1654,9 +1696,8 @@ const Scanner = (function () {
     maxExpand: 40, // cliques máximos em "Mostrar mais" (lacunas) por busca
     // Busca profunda: em vez da âncora, vai até a fronteira de TEMPO (a última verificação profunda).
     olderThanMs: 0, // horário (ms) da fronteira; 0 = desligado
-    olderWindow: 0, // janela deslizante de N posts originais para avaliar a fronteira (0 = desligado)
-    olderThreshold: 0.85, // fração da janela que precisa ser velha para parar
-    olderMinSeen: 0, // mínimo de posts originais avaliados antes de considerar a parada
+    olderRun: 0, // para após N posts ORIGINAIS CONSECUTIVOS anteriores à fronteira (0 = desligado). Repost, fixado e promovido são ignorados: não contam nem quebram a sequência
+    dropPromoted: false, // true: anúncios (item.promoted) não são coletados nem contam
     ignoreAnchor: false, // true: itens conhecidos não encerram a busca (só a fronteira, o fim do feed ou os limites)
     maxMs: 0, // limite de tempo total da busca (0 = sem limite)
   };
@@ -1669,7 +1710,8 @@ const Scanner = (function () {
   //        sleep(ms), rand(a,b), onProgress(n, steps), isCancelled(),
   //        expand(click)?  -> { found, clicked }  (opcional: com click=true abre UMA lacuna "Mostrar mais" visível;
   //                           com click=false só conta quantas há),
-  //        expandTop()? (opcional: clica em "Ver novos posts" antes de começar) }
+  //        expandTop()? (opcional: clica em "Ver novos posts" antes de começar),
+  //        onStep(stats)? (opcional: chamado a cada leitura com { step, seen, batchNew, olderRun, ignored, promoted }) }
   //
   // Por que NÃO parar no primeiro item conhecido: o X reagrupa conversas (um post antigo com respostas novas
   // sobe no feed junto delas), então um item conhecido pode aparecer ACIMA de itens novos. A busca só termina
@@ -1680,8 +1722,9 @@ const Scanner = (function () {
   async function run(env, options, anchorKeys) {
     const o = Object.assign({}, DEFAULTS, options || {});
     const t0 = Date.now();
-    let olderRing = [];
-    let olderSeen = 0;
+    let olderRun = 0; // posts originais consecutivos antes da fronteira (sequência atual)
+    let ignored = 0; // repost / fixado (ou sem horário legível): não contam para a fronteira
+    let promoted = 0; // anúncios descartados
     let boundaryReached = false;
     const known = new Set(anchorKeys || []);
     const need = Math.max(1, Math.min(o.knownRun, known.size || 1));
@@ -1707,12 +1750,15 @@ const Scanner = (function () {
       // Cada item novo entra logo abaixo do vizinho que o X mostra acima dele (assim, posts de uma lacuna que
       // acabou de ser aberta ficam NO MEIO, na ordem do feed, e não depois dos que já tinham sido vistos).
       let prev = null;
+      let batchNew = 0;
       for (const it of env.readItems()) {
         if (seen.has(it.key)) {
           prev = byKey.get(it.key);
           continue;
         }
         seen.add(it.key);
+        if (o.dropPromoted && it.promoted) { promoted++; continue; }
+        batchNew++;
         const isKnown = known.has(it.key);
         const obj = Object.assign({}, it, { known: isKnown });
         byKey.set(it.key, obj);
@@ -1725,20 +1771,19 @@ const Scanner = (function () {
           consecutive = 0;
           fresh++;
         }
-        if (o.olderThanMs && !it.reposter && !it.pinned) {
-          const created = snowflakeMs(it.id);
-          if (created !== null) {
-            olderRing.push(created < o.olderThanMs ? 1 : 0);
-            olderSeen++;
-            if (o.olderWindow && olderRing.length > o.olderWindow) olderRing.shift();
-            if (o.olderWindow && olderSeen >= (o.olderMinSeen || 0) && olderRing.length >= o.olderWindow) {
-              var oldCount = olderRing.reduce(function (a, b) { return a + b; }, 0);
-              if (oldCount / olderRing.length >= (o.olderThreshold || 0.85)) {
-                boundaryReached = true;
-                anchorFound = true;
-                break;
-              }
+        if (o.olderThanMs) {
+          const created = it.reposter || it.pinned ? null : snowflakeMs(it.id);
+          if (created === null) {
+            ignored++; // o horário do ID de um repost/fixado não diz nada sobre o feed
+          } else if (created < o.olderThanMs) {
+            olderRun++;
+            if (o.olderRun && olderRun >= o.olderRun) {
+              boundaryReached = true;
+              anchorFound = true;
+              break;
             }
+          } else {
+            olderRun = 0; // um original dentro da janela zera a sequência
           }
         }
         if (!o.ignoreAnchor && known.size && consecutive >= need && knownTotal >= needTotal) {
@@ -1747,6 +1792,7 @@ const Scanner = (function () {
         }
       }
       env.onProgress(fresh, steps);
+      if (env.onStep) env.onStep({ step: steps, seen: seen.size, batchNew, olderRun, ignored, promoted });
 
       // Lacuna "Mostrar mais" na tela: abre e relê o mesmo trecho antes de rolar (nada é pulado). Passando do limite
       // de cliques, só conta: fica registrado que pode haver posts escondidos.
@@ -1783,7 +1829,7 @@ const Scanner = (function () {
         stagnant = 0;
       }
     }
-    return { seq, anchorFound, reason, steps, expanded, gapUnresolved };
+    return { seq, anchorFound, reason, steps, expanded, gapUnresolved, olderRun, ignored, promoted };
   }
 
   return { run, DEFAULTS };
@@ -1909,6 +1955,7 @@ const Api = (function () {
       putSession: (body) => call('PUT', '/robot/session', { body }),
       runFailed: (body) => call('POST', '/runs', { body }),
       runReport: (body) => call('POST', '/runs/report', { body }),
+      deepFrontier: () => call('GET', '/runs/deep-frontier'),
       deepLast: (mode) => call('GET', '/runs/deep-last', { params: { mode } }),
       queue: (params) => call('GET', '/queue', { params }),
       entry: (seq) => call('GET', '/entries/' + seq),
@@ -2399,10 +2446,11 @@ async function startApp() {
   const SCAN = { initialBackfill: 40, maxSteps: 150, maxCollect: 400, stepDelayMs: [900, 1700], stepFraction: 0.7, anchorDepth: 100, knownRun: 5, minKnown: 25 };
   // O robô roda sem pessoa olhando e com intervalos longos entre as buscas: aceita rolar mais antes de desistir.
   const BOT_SCAN = { maxSteps: 400, maxCollect: 800 };
-  // Busca profunda: sem limite de passos. Para quando uma janela deslizante de 30 posts originais tem >= 85% mais
-  // velhos que a fronteira (última verificação profunda ou 24 h), com um mínimo de 60 avaliados. Tolerante ao feed
-  // algorítmico do X, que mistura posts recentes e antigos. Limites: 900 posts ou 45 min.
-  const DEEP_SCAN = { maxSteps: 1e9, maxCollect: 900, ignoreAnchor: true, olderWindow: 30, olderThreshold: 0.85, olderMinSeen: 60, maxMs: 45 * 60 * 1000 };
+  // Busca profunda: sem limite de passos. A fronteira vem da API (GET /runs/deep-frontier: meia-noite, em São Paulo, do dia
+  // em que o dono viu pela última vez onde parou). Para após 20 posts ORIGINAIS CONSECUTIVOS anteriores à fronteira (repost,
+  // fixado e promovido não contam nem quebram a sequência; um original mais novo zera). Anúncios não são coletados.
+  // Limites: 900 posts ou 45 min.
+  const DEEP_SCAN = { maxSteps: 1e9, maxCollect: 900, ignoreAnchor: true, olderRun: 20, dropPromoted: true, maxMs: 45 * 60 * 1000 };
   const DEEP_ANCHOR_DEPTH = 50;
   const PROFILE_PAUSE_MS = [1500, 4000]; // pausa entre um perfil e o seguinte
   const PROFILE_MAX_FAILS = 5; // perfis seguidos sem conseguir ler antes de desistir da verificação
@@ -3402,13 +3450,17 @@ async function startApp() {
       if (!f.last_full_at && !failedRecently && !cfg.bot) return startFollowingRefresh({ then: 'fetch', deep: !!deep });
     } catch (e) { /* sem a lista, a busca ainda funciona (usa o aprendido do feed) */ }
     if (deep) {
-      // Fronteira da verificação profunda: o começo da última concluída, no máximo 24 h atrás.
+      // Fronteira da busca profunda do feed: calculada pela API (dia local da última visualização; ver docs/04-api.md).
       let boundary = Date.now() - 24 * 3600 * 1000;
+      let frontier = new Date(boundary).toISOString();
+      let frontierSource = 'fallback_24h';
       try {
-        const last = await api.deepLast('deep');
-        if (last.started_at) boundary = Math.max(boundary, new Date(last.started_at).getTime());
-      } catch (e) { /* sem a data da última: usa as 24 h */ }
-      setPhase('fetching', { deep: true, boundary, startedAt: new Date().toISOString() });
+        const f = await api.deepFrontier();
+        const t = new Date(f.frontier).getTime();
+        if (Number.isFinite(t)) { boundary = t; frontier = f.frontier; frontierSource = f.source; }
+      } catch (e) { /* sem a rota: usa agora - 24 h */ }
+      console.log('[notixias] busca profunda: fronteira=' + frontier + ' source=' + frontierSource);
+      setPhase('fetching', { deep: true, boundary, frontier, frontierSource, startedAt: new Date().toISOString() });
     } else {
       setPhase('fetching', { deep: false });
     }
@@ -3448,10 +3500,10 @@ async function startApp() {
     return false;
   }
 
-  async function failFetch(message, art) {
+  async function failFetch(message, art, reason) {
     const ph0 = getPhase();
     const wasMode = ph0.mode || (ph0.deep ? 'deep' : 'normal');
-    botDone({ ok: false, error: message });
+    botDone(Object.assign({ ok: false, error: message }, reason ? { reason } : {}));
     setPhase('error');
     try { await api.runFailed(Object.assign(runMeta(wasMode), { error: message.slice(0, 300) })); } catch (e) { /* o histórico é só informativo */ }
     const sk = Xdom.skeleton(art || document.querySelector('main') || document.body);
@@ -3488,9 +3540,26 @@ async function startApp() {
 
     const ph = getPhase();
     const deep = !!ph.deep;
+    if (deep && feed.tab_index != null && location.pathname.replace(/\/+$/, '') === '/home') {
+      // A busca profunda só vale na aba Seguindo: em "Para você" o horário dos posts não ordena o feed.
+      const tab = Xdom.selectedTabText(document);
+      if (tab !== null && !/seguindo|following/i.test(tab)) {
+        console.log('[notixias] wrong_tab: aba selecionada="' + tab + '" (esperada: Seguindo); busca profunda abortada');
+        return failFetch('Aba errada (wrong_tab): "' + tab + '" está selecionada, e a busca profunda exige Seguindo.', first, 'wrong_tab');
+      }
+    }
+    if (deep) console.log('[notixias] busca profunda: iniciando; fronteira=' + (ph.frontier || new Date(ph.boundary).toISOString()) + ' source=' + (ph.frontierSource || '?'));
     const anchor = await api.anchor(deep ? DEEP_ANCHOR_DEPTH : SCAN.anchorDepth);
+    let lastRead = { failed: 0, promoted: 0 };
     const env = {
-      readItems: () => Xdom.readItems(document),
+      readItems: () => {
+        const r = Xdom.readItemsEx(document);
+        lastRead = r;
+        return r.items;
+      },
+      onStep: deep ? (s) => console.log('[notixias] deep step ' + s.step + ': vistos=' + s.seen + ' novos_no_lote=' + s.batchNew +
+        ' originais_antes_da_fronteira_na_sequencia=' + s.olderRun + ' ignorados=' + s.ignored + ' promovidos=' + s.promoted + ' promovidos_sem_link_na_tela=' + lastRead.promoted +
+        ' parse_falhos_na_tela=' + lastRead.failed) : undefined,
       scrollToTop: () => window.scrollTo(0, 0),
       scrollBy: (px) => window.scrollBy(0, px),
       scrollHeight: () => document.documentElement.scrollHeight,
@@ -3538,6 +3607,7 @@ async function startApp() {
         await api.runReport(Object.assign(runMeta('deep'), {
           started_at: ph.startedAt, created: res.created, updated: res.updated, gap: !!res.gap, reason: scan.reason || null,
           steps: scan.steps || 0, collected: scan.seq.length,
+          frontier: ph.frontier, frontier_source: ph.frontierSource,
         }));
       } catch (e) { /* o histórico é só informativo */ }
     }

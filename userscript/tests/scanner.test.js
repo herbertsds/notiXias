@@ -269,64 +269,123 @@ test('duas lacunas no feed são abertas uma a uma e nada fica de fora', async ()
 const idAt = (ms) => String(BigInt(ms - 1288834974657) << 22n);
 const H = 3600 * 1000;
 const T0 = Date.UTC(2026, 9, 6, 12, 0);
+const MIN10 = 600000;
 // feed do mais novo ao mais antigo; o post i tem `i * 10 min` de idade em relação a T0
 const timed = (n, repostAt = {}) => Array.from({ length: n }, (_, i) => {
-  const id = idAt(T0 - i * 600000);
+  const id = idAt(T0 - i * MIN10);
   const reposter = repostAt[i] || null;
   return { id, author: 'a', reposter, pinned: false, key: id + '|' + (reposter || '') };
 });
+const DEEP = { ...OPTS, maxSteps: 1e9, ignoreAnchor: true, olderRun: 20, dropPromoted: true };
+const createdMs = (i) => Number(BigInt(i.id) >> 22n) + 1288834974657;
 
-test('profunda: para na fronteira de tempo (janela deslizante >= 85% velhos), sem limite de passos', async () => {
+test('profunda: para após 20 originais consecutivos antes da fronteira, sem limite de passos', async () => {
   const feed = timed(120);                                                       // 20 h de feed
-  const boundary = T0 - 5 * H;                                                  // até 5 h atrás: 31 posts mais novos
-  const deep = { ...OPTS, maxSteps: 1e9, ignoreAnchor: true, olderThanMs: boundary, olderWindow: 30, olderThreshold: 0.85, olderMinSeen: 60 };
-  const r = await Scanner.run(fakeEnv(feed, { win: 6 }), deep, []);
+  const boundary = T0 - 5 * H;                                                  // até 5 h atrás: 31 posts mais novos (0..30)
+  const r = await Scanner.run(fakeEnv(feed, { win: 6 }), { ...DEEP, olderThanMs: boundary }, []);
   assert.equal(r.reason, 'time_boundary');
-  assert.equal(r.anchorFound, true);                                             // chegou à verificação anterior: sem lacuna
-  const newer = r.seq.filter((i) => Number(BigInt(i.id) >> 22n) + 1288834974657 >= boundary);
-  assert.equal(newer.length, 31);                                                // todos até a fronteira (inclusive o exato)
-  assert.ok(r.seq.length >= 60, 'leu pelo menos olderMinSeen posts antes de parar');
+  assert.equal(r.anchorFound, true);                                             // chegou à fronteira: sem lacuna
+  assert.equal(r.seq.filter((i) => createdMs(i) >= boundary).length, 31);        // todos até a fronteira (inclusive o exato)
+  assert.equal(r.seq.length, 31 + 20);                                           // e exatamente 20 mais velhos: nem 19, nem 21
+  assert.equal(r.olderRun, 20);
+});
+
+test('profunda: 19 antigos seguidos não bastam (continua até o fim do feed)', async () => {
+  const feed = timed(31 + 19);
+  const r = await Scanner.run(fakeEnv(feed, { win: 6 }), { ...DEEP, olderThanMs: T0 - 5 * H }, []);
+  assert.equal(r.reason, 'end');
+  assert.equal(r.anchorFound, false);
+  assert.equal(r.olderRun, 19);
+});
+
+test('profunda: um original novo no meio zera a sequência', async () => {
+  const feed = timed(120);
+  const boundary = T0 - 5 * H;                                                   // itens 0..30 novos, 31.. velhos
+  const fresh1 = idAt(T0 - 65 * 60000);                                            // original NOVO escondido entre os velhos (índice 45)
+  feed[45] = { ...feed[45], id: fresh1, key: fresh1 + '|' };
+  const r = await Scanner.run(fakeEnv(feed, { win: 6 }), { ...DEEP, olderThanMs: boundary }, []);
+  assert.equal(r.reason, 'time_boundary');
+  // velhos 31..44 (14) zerados pelo 45; a sequência de 20 só fecha em 46..65
+  assert.equal(r.seq.length, 66);
+  assert.ok(r.seq.some((i) => i.id === feed[65].id) && !r.seq.some((i) => i.id === feed[66].id));
+});
+
+test('profunda: repost e fixado são ignorados (não contam e não quebram a sequência)', async () => {
+  const feed = timed(120, { 40: 'zeca', 45: 'zeca', 50: 'zeca' });               // reposts no meio dos velhos
+  feed[42].pinned = true;                                                        // e um fixado
+  const boundary = T0 - 5 * H;
+  const r = await Scanner.run(fakeEnv(feed, { win: 6 }), { ...DEEP, olderThanMs: boundary }, []);
+  assert.equal(r.reason, 'time_boundary');
+  // 31 novos + 4 ignorados nos índices 40,42,45,50 + 20 originais velhos: fecha no 20º original velho (índice 54)
+  assert.equal(r.ignored, 4);
+  assert.ok(r.seq.some((i) => i.id === feed[54].id) && !r.seq.some((i) => i.id === feed[55].id));
+  // reposts e fixado continuam sendo coletados
+  assert.ok(r.seq.some((i) => i.id === feed[40].id && i.reposter === 'zeca'));
+});
+
+test('profunda: repost de ID recente no meio dos velhos não zera a sequência', async () => {
+  const feed = timed(120);
+  const recent = idAt(T0);                                                       // o ID do original repostado é recente
+  feed[40] = { id: recent, author: 'b', reposter: 'zeca', pinned: false, key: recent + '|zeca' };
+  const r = await Scanner.run(fakeEnv(feed, { win: 6 }), { ...DEEP, olderThanMs: T0 - 5 * H }, []);
+  assert.equal(r.reason, 'time_boundary');
+  assert.equal(r.ignored, 1);
+  assert.equal(r.seq.length, 31 + 20 + 1);                                       // o repost não conta: um velho a mais
+});
+
+test('profunda: promovidos não são coletados, não contam e não quebram a sequência', async () => {
+  const feed = timed(120);
+  const promo = idAt(T0);                                                        // anúncio com ID recente no meio dos velhos
+  for (const at of [35, 36, 50]) feed[at] = { id: promo + at, author: 'ad', reposter: null, pinned: false, promoted: true, key: promo + at + '|' };
+  const r = await Scanner.run(fakeEnv(feed, { win: 6 }), { ...DEEP, olderThanMs: T0 - 5 * H }, []);
+  assert.equal(r.reason, 'time_boundary');
+  assert.equal(r.promoted, 3);
+  assert.ok(r.seq.every((i) => !i.promoted));
+  assert.equal(r.seq.length, 31 + 20);                                           // 20 velhos reais; os anúncios ficaram de fora
+  // sem dropPromoted (busca normal), o anúncio seria tratado como um post comum
+  const normal = await Scanner.run(fakeEnv(feed, { win: 6 }), { ...DEEP, dropPromoted: false, olderThanMs: T0 - 5 * H }, []);
+  assert.equal(normal.seq.filter((i) => i.promoted).length, 3);
 });
 
 test('profunda: itens conhecidos não encerram a busca (ignoreAnchor); só a fronteira', async () => {
   const feed = timed(120);
   const known = keys(feed.slice(0, 60));                                         // 60 conhecidos seguidos (isso pararia a normal)
-  const deep = { ...OPTS, maxSteps: 1e9, ignoreAnchor: true, olderThanMs: T0 - 9 * H, olderWindow: 30, olderThreshold: 0.85, olderMinSeen: 60 };
-  const r = await Scanner.run(fakeEnv(feed, { win: 6 }), deep, known);
+  const r = await Scanner.run(fakeEnv(feed, { win: 6 }), { ...DEEP, olderThanMs: T0 - 9 * H }, known);
   assert.equal(r.reason, 'time_boundary');
   assert.ok(r.seq.length > 54);                                                  // passou dos conhecidos até a fronteira
   const normal = await Scanner.run(fakeEnv(feed, { win: 6 }), OPTS, known);
   assert.equal(normal.reason, 'anchor');                                         // a normal continua parando pela âncora
 });
 
-test('profunda: repost e post fixado não contam para a janela (o horário do repost não está no ID)', async () => {
-  const feed = timed(120, { 20: 'zeca', 21: 'zeca', 22: 'zeca' });              // 3 reposts no meio; feed maior para a janela fechar
-  feed[23].pinned = true;                                                        // e um fixado antigo
-  const boundary = T0 - 40 * 600000;                                             // ~6,7 h: o item 40
-  const deep = { ...OPTS, maxSteps: 1e9, ignoreAnchor: true, olderThanMs: boundary, olderWindow: 30, olderThreshold: 0.85, olderMinSeen: 60 };
-  const r = await Scanner.run(fakeEnv(feed, { win: 6 }), deep, []);
+test('profunda: onStep informa vistos, novos do lote, sequência, ignorados e promovidos a cada leitura', async () => {
+  const feed = timed(60, { 3: 'zeca' });
+  const steps = [];
+  const env = fakeEnv(feed, { win: 6 });
+  env.onStep = (s) => steps.push(s);
+  const r = await Scanner.run(env, { ...DEEP, olderThanMs: T0 - 1 * H }, []);   // novos: 0..6 (7); velhos a partir de 7
   assert.equal(r.reason, 'time_boundary');
-  assert.ok(r.seq.some((i) => i.id === feed[39].id), 'os itens depois dos reposts/fixado foram lidos');
-});
-
-test('profunda: posts antigos isolados (raiz de conversa) não encerram; a janela tolera minoria velha', async () => {
-  const feed = timed(120);
-  const old = idAt(T0 - 30 * H);
-  feed[10] = { ...feed[10], id: old, key: old + '|' };                           // raiz antiga no meio de posts novos
-  const deep = { ...OPTS, maxSteps: 1e9, ignoreAnchor: true, olderThanMs: T0 - 6 * H, olderWindow: 30, olderThreshold: 0.85, olderMinSeen: 60 };
-  const r = await Scanner.run(fakeEnv(feed, { win: 6 }), deep, []);
-  assert.equal(r.reason, 'time_boundary');
-  assert.ok(r.seq.some((i) => i.id === feed[30].id));                            // seguiu depois do isolado
+  assert.ok(steps.length >= 2);
+  assert.equal(steps[0].seen, 6);
+  assert.equal(steps[0].batchNew, 6);
+  assert.equal(steps.reduce((a, s) => a + s.batchNew, 0), r.seq.length);
+  const last = steps[steps.length - 1];
+  assert.equal(last.olderRun, 20);
+  assert.equal(last.ignored, 1);
+  assert.equal(last.promoted, 0);
 });
 
 test('profunda: limite de tempo (maxMs) e fim do feed encerram sem âncora', async () => {
   const feed = timed(20);
-  const deep = { ...OPTS, maxSteps: 1e9, ignoreAnchor: true, olderThanMs: T0 - 99 * H, olderWindow: 30, olderThreshold: 0.85, olderMinSeen: 60 };
-  const end = await Scanner.run(fakeEnv(feed, { win: 6 }), deep, []);
+  const end = await Scanner.run(fakeEnv(feed, { win: 6 }), { ...DEEP, olderThanMs: T0 - 99 * H }, []);
   assert.equal(end.reason, 'end');
   assert.equal(end.anchorFound, false);                                          // sem fronteira: pode haver lacuna
   const env = fakeEnv(timed(500), { win: 6 });
   env.sleep = async () => { await new Promise((r) => setTimeout(r, 2)); };
-  const timeout = await Scanner.run(env, { ...OPTS, maxSteps: 1e9, ignoreAnchor: true, olderThanMs: T0 - 999 * H, olderWindow: 30, olderThreshold: 0.85, olderMinSeen: 60, maxMs: 30 }, []);
+  const timeout = await Scanner.run(env, { ...DEEP, olderThanMs: T0 - 999 * H, maxMs: 30 }, []);
   assert.equal(timeout.reason, 'max_time');
+});
+
+test('profunda: teto maxCollect encerra antes da fronteira', async () => {
+  const r = await Scanner.run(fakeEnv(timed(300), { win: 6 }), { ...DEEP, olderThanMs: T0 - 999 * H, maxCollect: 80 }, []);
+  assert.equal(r.reason, 'max_collect');
 });

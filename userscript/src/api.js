@@ -46,6 +46,7 @@ const Api = (function () {
       putSession: (body) => call('PUT', '/robot/session', { body }),
       runFailed: (body) => call('POST', '/runs', { body }),
       runReport: (body) => call('POST', '/runs/report', { body }),
+      deepFrontier: () => call('GET', '/runs/deep-frontier'),
       deepLast: (mode) => call('GET', '/runs/deep-last', { params: { mode } }),
       queue: (params) => call('GET', '/queue', { params }),
       entry: (seq) => call('GET', '/entries/' + seq),

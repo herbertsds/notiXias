@@ -348,8 +348,11 @@ No app Userscripts, `GM_getValue`/`GM_setValue` devolvem Promise (no Tampermonke
 ## 0.9.0: nova política da busca profunda
 
 **Feed.** Em vez de parar por âncora e por 400 passos, a profunda agora para por **tempo**:
-- Fronteira = `max(começo da última verificação profunda concluída, agora − 24 h)` (a API guarda isso: `GET /runs/deep-last`).
-- Lê o Seguindo até achar **3 posts comuns seguidos** (sem repost e sem fixado) feitos antes da fronteira. (O pedido era "um post antes"; usei 3 seguidos porque o X às vezes mostra a raiz antiga de uma conversa no meio de posts novos e um único post pararia cedo demais.)
+- Fronteira (atualizada em 2026-12-10): vem da API, `GET /runs/deep-frontier` = **meia-noite (America/Sao_Paulo) do dia em que você viu pela última vez a entrada em que parou** (visualização da entrada do cursor; senão a visualização mais recente; sem nenhuma, agora − 24 h). O userscript registra a fronteira e a origem no console (`[notixias] busca profunda: fronteira=… source=…`) e as manda no `POST /runs/report`.
+- Só roda na aba **Seguindo**: antes de varrer confere a aba selecionada (`aria-selected`); se o texto não for `seguindo|following`, aborta com o motivo `wrong_tab`.
+- Para quando acha **20 posts originais CONSECUTIVOS** (opção `olderRun`) com horário do ID anterior à fronteira. Repost, fixado e **promovido** (anúncio) são ignorados: não contam e não quebram a sequência; um original dentro da janela zera a contagem. Motivo de parada: `time_boundary`. (Substitui a janela deslizante de 30 posts/85%.)
+- **Promovidos** são reconhecidos por rótulo de texto/aria-label ("Promovido", "Promoted", "Ad", "Anúncio", "Patrocinado") ou pelo `data-testid="placementTracking"` (`Xdom.parseArticle` marca `promoted: true`); na profunda não são coletados. A busca normal não muda.
+- A cada rolagem a profunda escreve no console `[notixias] deep step N: vistos=… novos_no_lote=… originais_antes_da_fronteira_na_sequencia=… ignorados=… promovidos=… parse_falhos_na_tela=…` (parse falho = `<article>` sem link de post reconhecível que não é anúncio).
 - **Sem limite de passos.** Outras paradas: fim do feed, 900 posts (a API aceita 1000 por envio) ou 45 min.
 - Itens já conhecidos **não** encerram mais a busca. A âncora passou de 100 para **50** entradas (só contexto/contagem).
 

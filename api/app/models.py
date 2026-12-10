@@ -50,6 +50,8 @@ class RunReportIn(RunIn):
     profiles_done: int = Field(default=0, ge=0, le=100_000)
     profiles_skipped: int = Field(default=0, ge=0, le=100_000)
     profile_created: int = Field(default=0, ge=0, le=1_000_000)
+    frontier: datetime | None = None  # fronteira de tempo usada pela busca profunda do feed (GET /runs/deep-frontier)
+    frontier_source: str | None = Field(default=None, max_length=30, pattern=r"^[\w\-]+$")  # cursor_view | latest_view | fallback_24h
 
 
 class RunFailIn(RunIn):

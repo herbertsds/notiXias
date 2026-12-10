@@ -20,10 +20,11 @@ async function startApp() {
   const SCAN = { initialBackfill: 40, maxSteps: 150, maxCollect: 400, stepDelayMs: [900, 1700], stepFraction: 0.7, anchorDepth: 100, knownRun: 5, minKnown: 25 };
   // O robô roda sem pessoa olhando e com intervalos longos entre as buscas: aceita rolar mais antes de desistir.
   const BOT_SCAN = { maxSteps: 400, maxCollect: 800 };
-  // Busca profunda: sem limite de passos. Para quando uma janela deslizante de 30 posts originais tem >= 85% mais
-  // velhos que a fronteira (última verificação profunda ou 24 h), com um mínimo de 60 avaliados. Tolerante ao feed
-  // algorítmico do X, que mistura posts recentes e antigos. Limites: 900 posts ou 45 min.
-  const DEEP_SCAN = { maxSteps: 1e9, maxCollect: 900, ignoreAnchor: true, olderWindow: 30, olderThreshold: 0.85, olderMinSeen: 60, maxMs: 45 * 60 * 1000 };
+  // Busca profunda: sem limite de passos. A fronteira vem da API (GET /runs/deep-frontier: meia-noite, em São Paulo, do dia
+  // em que o dono viu pela última vez onde parou). Para após 20 posts ORIGINAIS CONSECUTIVOS anteriores à fronteira (repost,
+  // fixado e promovido não contam nem quebram a sequência; um original mais novo zera). Anúncios não são coletados.
+  // Limites: 900 posts ou 45 min.
+  const DEEP_SCAN = { maxSteps: 1e9, maxCollect: 900, ignoreAnchor: true, olderRun: 20, dropPromoted: true, maxMs: 45 * 60 * 1000 };
   const DEEP_ANCHOR_DEPTH = 50;
   const PROFILE_PAUSE_MS = [1500, 4000]; // pausa entre um perfil e o seguinte
   const PROFILE_MAX_FAILS = 5; // perfis seguidos sem conseguir ler antes de desistir da verificação
@@ -1023,13 +1024,17 @@ async function startApp() {
       if (!f.last_full_at && !failedRecently && !cfg.bot) return startFollowingRefresh({ then: 'fetch', deep: !!deep });
     } catch (e) { /* sem a lista, a busca ainda funciona (usa o aprendido do feed) */ }
     if (deep) {
-      // Fronteira da verificação profunda: o começo da última concluída, no máximo 24 h atrás.
+      // Fronteira da busca profunda do feed: calculada pela API (dia local da última visualização; ver docs/04-api.md).
       let boundary = Date.now() - 24 * 3600 * 1000;
+      let frontier = new Date(boundary).toISOString();
+      let frontierSource = 'fallback_24h';
       try {
-        const last = await api.deepLast('deep');
-        if (last.started_at) boundary = Math.max(boundary, new Date(last.started_at).getTime());
-      } catch (e) { /* sem a data da última: usa as 24 h */ }
-      setPhase('fetching', { deep: true, boundary, startedAt: new Date().toISOString() });
+        const f = await api.deepFrontier();
+        const t = new Date(f.frontier).getTime();
+        if (Number.isFinite(t)) { boundary = t; frontier = f.frontier; frontierSource = f.source; }
+      } catch (e) { /* sem a rota: usa agora - 24 h */ }
+      console.log('[notixias] busca profunda: fronteira=' + frontier + ' source=' + frontierSource);
+      setPhase('fetching', { deep: true, boundary, frontier, frontierSource, startedAt: new Date().toISOString() });
     } else {
       setPhase('fetching', { deep: false });
     }
@@ -1069,10 +1074,10 @@ async function startApp() {
     return false;
   }
 
-  async function failFetch(message, art) {
+  async function failFetch(message, art, reason) {
     const ph0 = getPhase();
     const wasMode = ph0.mode || (ph0.deep ? 'deep' : 'normal');
-    botDone({ ok: false, error: message });
+    botDone(Object.assign({ ok: false, error: message }, reason ? { reason } : {}));
     setPhase('error');
     try { await api.runFailed(Object.assign(runMeta(wasMode), { error: message.slice(0, 300) })); } catch (e) { /* o histórico é só informativo */ }
     const sk = Xdom.skeleton(art || document.querySelector('main') || document.body);
@@ -1109,9 +1114,26 @@ async function startApp() {
 
     const ph = getPhase();
     const deep = !!ph.deep;
+    if (deep && feed.tab_index != null && location.pathname.replace(/\/+$/, '') === '/home') {
+      // A busca profunda só vale na aba Seguindo: em "Para você" o horário dos posts não ordena o feed.
+      const tab = Xdom.selectedTabText(document);
+      if (tab !== null && !/seguindo|following/i.test(tab)) {
+        console.log('[notixias] wrong_tab: aba selecionada="' + tab + '" (esperada: Seguindo); busca profunda abortada');
+        return failFetch('Aba errada (wrong_tab): "' + tab + '" está selecionada, e a busca profunda exige Seguindo.', first, 'wrong_tab');
+      }
+    }
+    if (deep) console.log('[notixias] busca profunda: iniciando; fronteira=' + (ph.frontier || new Date(ph.boundary).toISOString()) + ' source=' + (ph.frontierSource || '?'));
     const anchor = await api.anchor(deep ? DEEP_ANCHOR_DEPTH : SCAN.anchorDepth);
+    let lastRead = { failed: 0, promoted: 0 };
     const env = {
-      readItems: () => Xdom.readItems(document),
+      readItems: () => {
+        const r = Xdom.readItemsEx(document);
+        lastRead = r;
+        return r.items;
+      },
+      onStep: deep ? (s) => console.log('[notixias] deep step ' + s.step + ': vistos=' + s.seen + ' novos_no_lote=' + s.batchNew +
+        ' originais_antes_da_fronteira_na_sequencia=' + s.olderRun + ' ignorados=' + s.ignored + ' promovidos=' + s.promoted + ' promovidos_sem_link_na_tela=' + lastRead.promoted +
+        ' parse_falhos_na_tela=' + lastRead.failed) : undefined,
       scrollToTop: () => window.scrollTo(0, 0),
       scrollBy: (px) => window.scrollBy(0, px),
       scrollHeight: () => document.documentElement.scrollHeight,
@@ -1159,6 +1181,7 @@ async function startApp() {
         await api.runReport(Object.assign(runMeta('deep'), {
           started_at: ph.startedAt, created: res.created, updated: res.updated, gap: !!res.gap, reason: scan.reason || null,
           steps: scan.steps || 0, collected: scan.seq.length,
+          frontier: ph.frontier, frontier_source: ph.frontierSource,
         }));
       } catch (e) { /* o histórico é só informativo */ }
     }

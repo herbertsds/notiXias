@@ -106,6 +106,28 @@ const Xdom = (function () {
     return null;
   }
 
+  // Anúncio ("Promovido"/"Promoted"/"Ad"): o X marca com um rótulo de TEXTO (folha <span>/<div>/<a>) ou aria-label, fora do
+  // post citado, do nome do autor (User-Name / link de perfil) e do corpo do post (um autor chamado "Ad" ou um texto "Ad"
+  // não são anúncio). Sem depender de classe CSS. O `placementTracking` (data-testid antigo) só existe em anúncios.
+  const PROMO_RE = /^(promovido|promoted|ad|an[uú]ncio|patrocinado)$/i;
+  function isPromoted(art) {
+    if (art.querySelector('[data-testid="placementTracking"]') || art.closest('[data-testid="placementTracking"]')) return true;
+    const bodies = textEls(art).filter((t) => !inOther(art, t));
+    for (const el of art.querySelectorAll('span, div, a, [aria-label]')) {
+      if (inOther(art, el)) continue;
+      const label = el.getAttribute('aria-label');
+      const byLabel = !!(label && PROMO_RE.test(label.trim()));
+      const byText = !el.children.length && !!el.textContent && PROMO_RE.test(el.textContent.trim());
+      if (!byLabel && !byText) continue;
+      if (el.closest('[data-testid="User-Name"], [data-testid="tweetText"]')) continue;
+      const link = el.closest('a[href]');
+      if (link && C().parseProfileHref(link.getAttribute('href'), ORIGIN)) continue; // nome/@ do autor
+      if (bodies.some((t) => t.contains(el))) continue;
+      return true;
+    }
+    return false;
+  }
+
   function parseArticle(art) {
     const st = primaryStatus(art);
     if (!st) return null; // anúncios e cartões sem link de post caem aqui
@@ -113,7 +135,7 @@ const Xdom = (function () {
     const reposter = rp ? rp.handle : null;
     const sc = art.querySelector('[data-testid="socialContext"]');
     const label = sc ? sc.textContent || '' : contextBefore(art).text;
-    return {
+    const it = {
       pinned: !rp && /fixad|pinned/i.test(label),
       id: st.id,
       author: st.author,
@@ -122,6 +144,8 @@ const Xdom = (function () {
       key: C().appearanceKey(st.id, reposter),
       url: ORIGIN + '/' + st.author + '/status/' + st.id,
     };
+    if (isPromoted(art)) it.promoted = true; // só presente em anúncios
+    return it;
   }
 
   // Uma conversa do feed é ligada por uma LINHA VERTICAL entre as fotos de perfil: a célula de cima tem a linha chegando
@@ -147,14 +171,24 @@ const Xdom = (function () {
     return { linkPrev, linkNext };
   }
 
-  // Posts visíveis, em ordem de DOM.
-  function readItems(root) {
-    const out = [];
+  // Posts visíveis, em ordem de DOM, e a contagem dos <article> que não viraram post: `failed` (sem link de post
+  // reconhecido, e não é anúncio) e `promoted` (anúncio sem link de post).
+  function readItemsEx(root) {
+    const items = [];
+    let failed = 0;
+    let promoted = 0;
     for (const art of articles(root)) {
       const it = parseArticle(art);
-      if (it) out.push(Object.assign(it, threadLinks(art)));
+      if (it) items.push(Object.assign(it, threadLinks(art)));
+      else if (isPromoted(art)) promoted++;
+      else failed++;
     }
-    return out;
+    return { items, failed, promoted };
+  }
+
+  // Posts visíveis, em ordem de DOM.
+  function readItems(root) {
+    return readItemsEx(root).items;
   }
 
   // Posts da CONVERSA de uma página de post (cadeia acima, focal, respostas), únicos por ID, em ordem de DOM.
@@ -272,6 +306,14 @@ const Xdom = (function () {
       selected: t.getAttribute('aria-selected') === 'true',
     }));
     return { found: true, tabs };
+  }
+
+  // Texto (aparado) da aba selecionada (`aria-selected="true"`) da primeira lista de abas; null se não há lista ou aba selecionada.
+  function selectedTabText(root) {
+    const tl = root.querySelector('[role="tablist"]');
+    if (!tl) return null;
+    const tab = Array.from(tl.querySelectorAll('[role="tab"]')).find((t) => t.getAttribute('aria-selected') === 'true');
+    return tab ? (tab.textContent || '').replace(/\s+/g, ' ').trim() : null;
   }
 
   // Alternativa à seleção por posição: a primeira aba cujo texto casa com `re` (ex.: /following|seguindo/i).
@@ -984,7 +1026,7 @@ const Xdom = (function () {
   }
 
   return {
-    articles, parseArticle, readItems, threadLinks, pageItems, findDateRow, hasStatus, hasArticles,
+    articles, parseArticle, readItems, readItemsEx, selectedTabText, threadLinks, pageItems, findDateRow, hasStatus, hasArticles,
     selectTab, tabsInfo, selectTabByText, skeleton, isLoginPath, findBottomBars, findAppBanners, setBottomBarsHidden, setLandscapeLayout, layoutDebug, setAges, findTextMoreButtons, visibleVideo, controlsVisible, applyPlaybackRate, pageMissing, statusPresent, focalArticle, isBackButton, isShareButton, setHeaderStatic, videoFullscreenActive, disableCaptions, findGapButtons, findNewPostsPill,
   };
 })();

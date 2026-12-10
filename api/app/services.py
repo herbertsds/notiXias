@@ -2,6 +2,7 @@
 import os
 import random
 from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 from pymongo import ASCENDING, DESCENDING, ReturnDocument, UpdateOne
 from pymongo.errors import DuplicateKeyError
@@ -589,6 +590,8 @@ def record_run_report(db, body) -> None:
         collected=body.collected, profiles_done=body.profiles_done, profiles_skipped=body.profiles_skipped,
         profile_created=body.profile_created,
     )
+    if body.frontier is not None:
+        doc.update(frontier=body.frontier, frontier_source=body.frontier_source)
     db.runs.insert_one(doc)
 
 
@@ -599,6 +602,37 @@ def deep_last(db, mode: str = "deep") -> dict:
     if not run:
         return {"started_at": None}
     return {"started_at": run.get("started_at") or run["at"]}
+
+
+SP_TZ = ZoneInfo("America/Sao_Paulo")
+
+
+def _iso_utc(dt: datetime) -> str:
+    return dt.astimezone(timezone.utc).isoformat()
+
+
+def deep_frontier(db) -> dict:
+    """Fronteira da busca profunda do feed: o início (00:00 em America/Sao_Paulo) do dia em que o dono viu pela
+    última vez a entrada em que parou. Origem, em ordem: visualização da entrada do cursor de leitura ("cursor_view"),
+    a visualização mais recente ("latest_view") ou, sem nenhuma, agora - 24 h sem truncar ("fallback_24h")."""
+    st = db.state.find_one({"_id": "main"}) or {}
+    cursor = st.get("cursor_seq")
+    viewed_at, source = None, None
+    if cursor is not None:
+        v = db.views.find_one({"entry_seq": cursor}, sort=[("viewed_at", DESCENDING)])
+        if v:
+            viewed_at, source = v["viewed_at"], "cursor_view"
+    if viewed_at is None:
+        v = db.views.find_one({}, sort=[("viewed_at", DESCENDING)])
+        if v:
+            viewed_at, source = v["viewed_at"], "latest_view"
+    if viewed_at is None:
+        return {"frontier": _iso_utc(now() - timedelta(hours=24)), "source": "fallback_24h", "viewed_at": None, "cursor_seq": cursor}
+    if viewed_at.tzinfo is None:
+        viewed_at = viewed_at.replace(tzinfo=timezone.utc)
+    local = viewed_at.astimezone(SP_TZ)
+    midnight = datetime(local.year, local.month, local.day, tzinfo=SP_TZ)  # 00:00 local; o fuso do Brasil não tem horário de verão desde 2019
+    return {"frontier": _iso_utc(midnight), "source": source, "viewed_at": _iso_utc(viewed_at), "cursor_seq": cursor}
 
 
 def list_runs(db, limit: int) -> dict:

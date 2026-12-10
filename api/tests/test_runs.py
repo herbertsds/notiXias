@@ -1,4 +1,4 @@
-from .helpers import append, item
+from .helpers import append, item, seed
 
 
 def _post(client, items, **extra):
@@ -98,3 +98,81 @@ def test_so_a_profunda_concluida_conta_para_a_fronteira(client):
 def test_relatorio_validacao_e_chave(client, anon):
     assert client.post("/api/v1/runs/report", json={"source": "robot", "mode": "deep"}).status_code == 422
     assert anon.get("/api/v1/runs/deep-last").status_code == 401
+
+
+# ---------- fronteira da busca profunda do feed (GET /runs/deep-frontier) ----------
+def _view(client, seq, at):
+    assert client.post("/api/v1/views", json={"seqs": [seq], "viewed_at": at}).status_code in (200, 201)
+
+
+def _frontier(client):
+    r = client.get("/api/v1/runs/deep-frontier")
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def test_fronteira_sem_nenhuma_visualizacao_e_agora_menos_24h(client):
+    from datetime import datetime, timedelta, timezone
+    before = datetime.now(timezone.utc)
+    f = _frontier(client)
+    assert f["source"] == "fallback_24h" and f["viewed_at"] is None and f["cursor_seq"] is None
+    got = datetime.fromisoformat(f["frontier"])
+    assert before - timedelta(hours=24, seconds=5) <= got <= datetime.now(timezone.utc) - timedelta(hours=24) + timedelta(seconds=5)
+
+
+def test_fronteira_usa_a_visualizacao_da_entrada_do_cursor(client):
+    seed(client, 3)
+    _view(client, 1, "2026-12-01T10:00:00Z")
+    _view(client, 2, "2026-12-08T18:00:00Z")   # 15:00 em SP (UTC-3)
+    _view(client, 3, "2026-12-09T10:00:00Z")   # a mais recente, mas NÃO é a do cursor
+    client.put("/api/v1/state", json={"cursor_seq": 2})
+    f = _frontier(client)
+    assert f["source"] == "cursor_view" and f["cursor_seq"] == 2
+    assert f["viewed_at"].startswith("2026-12-08T18:00:00")
+    assert f["frontier"].startswith("2026-12-08T03:00:00")     # 08/12 00:00 em SP
+
+
+def test_fronteira_sem_visualizacao_do_cursor_usa_a_mais_recente_de_todas(client):
+    seed(client, 3)
+    _view(client, 1, "2026-12-02T15:00:00Z")
+    _view(client, 3, "2026-12-07T15:00:00Z")
+    client.put("/api/v1/state", json={"cursor_seq": 2})           # a entrada 2 nunca foi vista
+    f = _frontier(client)
+    assert f["source"] == "latest_view" and f["cursor_seq"] == 2
+    assert f["viewed_at"].startswith("2026-12-07T15:00:00") and f["frontier"].startswith("2026-12-07T03:00:00")
+
+
+def test_fronteira_sem_cursor_mas_com_visualizacao_e_latest_view(client):
+    seed(client, 1)
+    _view(client, 1, "2026-12-05T20:00:00Z")
+    f = _frontier(client)
+    assert f["source"] == "latest_view" and f["cursor_seq"] is None
+    assert f["frontier"].startswith("2026-12-05T03:00:00")
+
+
+def test_fronteira_virada_de_dia_em_sao_paulo(client):
+    seed(client, 3)
+    # 01:30Z de 09/12 ainda é 22:30 de 08/12 em SP: a fronteira é a meia-noite de 08/12 (03:00Z)
+    _view(client, 1, "2026-12-09T01:30:00Z")
+    client.put("/api/v1/state", json={"cursor_seq": 1})
+    assert _frontier(client)["frontier"].startswith("2026-12-08T03:00:00")
+    # 00:00Z de 09/12 = 21:00 de 08/12 em SP: mesmo dia
+    _view(client, 2, "2026-12-09T00:00:00Z")
+    client.put("/api/v1/state", json={"cursor_seq": 2})
+    assert _frontier(client)["frontier"].startswith("2026-12-08T03:00:00")
+    # 03:00Z de 09/12 = 00:00 de 09/12 em SP: já é o dia novo
+    _view(client, 3, "2026-12-09T03:00:00Z")
+    client.put("/api/v1/state", json={"cursor_seq": 3})
+    assert _frontier(client)["frontier"].startswith("2026-12-09T03:00:00")
+
+
+def test_fronteira_exige_chave(anon):
+    assert anon.get("/api/v1/runs/deep-frontier").status_code == 401
+
+
+def test_relatorio_aceita_fronteira_opcional(client):
+    body = {"source": "robot", "mode": "deep", "started_at": "2026-12-10T08:00:00+00:00", "created": 1, "updated": 0,
+            "frontier": "2026-12-09T03:00:00+00:00", "frontier_source": "cursor_view"}
+    assert client.post("/api/v1/runs/report", json=body).status_code == 201
+    run = client.get("/api/v1/runs").json()["items"][0]
+    assert run["frontier_source"] == "cursor_view" and run["frontier"].startswith("2026-12-09T03:00:00")

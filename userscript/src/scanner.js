@@ -15,9 +15,8 @@ const Scanner = (function () {
     maxExpand: 40, // cliques máximos em "Mostrar mais" (lacunas) por busca
     // Busca profunda: em vez da âncora, vai até a fronteira de TEMPO (a última verificação profunda).
     olderThanMs: 0, // horário (ms) da fronteira; 0 = desligado
-    olderWindow: 0, // janela deslizante de N posts originais para avaliar a fronteira (0 = desligado)
-    olderThreshold: 0.85, // fração da janela que precisa ser velha para parar
-    olderMinSeen: 0, // mínimo de posts originais avaliados antes de considerar a parada
+    olderRun: 0, // para após N posts ORIGINAIS CONSECUTIVOS anteriores à fronteira (0 = desligado). Repost, fixado e promovido são ignorados: não contam nem quebram a sequência
+    dropPromoted: false, // true: anúncios (item.promoted) não são coletados nem contam
     ignoreAnchor: false, // true: itens conhecidos não encerram a busca (só a fronteira, o fim do feed ou os limites)
     maxMs: 0, // limite de tempo total da busca (0 = sem limite)
   };
@@ -30,7 +29,8 @@ const Scanner = (function () {
   //        sleep(ms), rand(a,b), onProgress(n, steps), isCancelled(),
   //        expand(click)?  -> { found, clicked }  (opcional: com click=true abre UMA lacuna "Mostrar mais" visível;
   //                           com click=false só conta quantas há),
-  //        expandTop()? (opcional: clica em "Ver novos posts" antes de começar) }
+  //        expandTop()? (opcional: clica em "Ver novos posts" antes de começar),
+  //        onStep(stats)? (opcional: chamado a cada leitura com { step, seen, batchNew, olderRun, ignored, promoted }) }
   //
   // Por que NÃO parar no primeiro item conhecido: o X reagrupa conversas (um post antigo com respostas novas
   // sobe no feed junto delas), então um item conhecido pode aparecer ACIMA de itens novos. A busca só termina
@@ -41,8 +41,9 @@ const Scanner = (function () {
   async function run(env, options, anchorKeys) {
     const o = Object.assign({}, DEFAULTS, options || {});
     const t0 = Date.now();
-    let olderRing = [];
-    let olderSeen = 0;
+    let olderRun = 0; // posts originais consecutivos antes da fronteira (sequência atual)
+    let ignored = 0; // repost / fixado (ou sem horário legível): não contam para a fronteira
+    let promoted = 0; // anúncios descartados
     let boundaryReached = false;
     const known = new Set(anchorKeys || []);
     const need = Math.max(1, Math.min(o.knownRun, known.size || 1));
@@ -68,12 +69,15 @@ const Scanner = (function () {
       // Cada item novo entra logo abaixo do vizinho que o X mostra acima dele (assim, posts de uma lacuna que
       // acabou de ser aberta ficam NO MEIO, na ordem do feed, e não depois dos que já tinham sido vistos).
       let prev = null;
+      let batchNew = 0;
       for (const it of env.readItems()) {
         if (seen.has(it.key)) {
           prev = byKey.get(it.key);
           continue;
         }
         seen.add(it.key);
+        if (o.dropPromoted && it.promoted) { promoted++; continue; }
+        batchNew++;
         const isKnown = known.has(it.key);
         const obj = Object.assign({}, it, { known: isKnown });
         byKey.set(it.key, obj);
@@ -86,20 +90,19 @@ const Scanner = (function () {
           consecutive = 0;
           fresh++;
         }
-        if (o.olderThanMs && !it.reposter && !it.pinned) {
-          const created = snowflakeMs(it.id);
-          if (created !== null) {
-            olderRing.push(created < o.olderThanMs ? 1 : 0);
-            olderSeen++;
-            if (o.olderWindow && olderRing.length > o.olderWindow) olderRing.shift();
-            if (o.olderWindow && olderSeen >= (o.olderMinSeen || 0) && olderRing.length >= o.olderWindow) {
-              var oldCount = olderRing.reduce(function (a, b) { return a + b; }, 0);
-              if (oldCount / olderRing.length >= (o.olderThreshold || 0.85)) {
-                boundaryReached = true;
-                anchorFound = true;
-                break;
-              }
+        if (o.olderThanMs) {
+          const created = it.reposter || it.pinned ? null : snowflakeMs(it.id);
+          if (created === null) {
+            ignored++; // o horário do ID de um repost/fixado não diz nada sobre o feed
+          } else if (created < o.olderThanMs) {
+            olderRun++;
+            if (o.olderRun && olderRun >= o.olderRun) {
+              boundaryReached = true;
+              anchorFound = true;
+              break;
             }
+          } else {
+            olderRun = 0; // um original dentro da janela zera a sequência
           }
         }
         if (!o.ignoreAnchor && known.size && consecutive >= need && knownTotal >= needTotal) {
@@ -108,6 +111,7 @@ const Scanner = (function () {
         }
       }
       env.onProgress(fresh, steps);
+      if (env.onStep) env.onStep({ step: steps, seen: seen.size, batchNew, olderRun, ignored, promoted });
 
       // Lacuna "Mostrar mais" na tela: abre e relê o mesmo trecho antes de rolar (nada é pulado). Passando do limite
       // de cliques, só conta: fica registrado que pode haver posts escondidos.
@@ -144,7 +148,7 @@ const Scanner = (function () {
         stagnant = 0;
       }
     }
-    return { seq, anchorFound, reason, steps, expanded, gapUnresolved };
+    return { seq, anchorFound, reason, steps, expanded, gapUnresolved, olderRun, ignored, promoted };
   }
 
   return { run, DEFAULTS };

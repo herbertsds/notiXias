@@ -85,9 +85,11 @@ Histórico de execuções, da mais recente para a mais antiga: `{ items: [{ at, 
 
 `GET /runs` também devolve `next`: `{ at, mode, state: "scheduled"|"paused"|"waiting_session", updated_at }` ou `null`, informado pelo robô em `PUT /api/v1/robot/next` `{ at, mode, state }`.
 
-### `GET /api/v1/runs/deep-last` e `POST /api/v1/runs/report`
+### `GET /api/v1/runs/deep-frontier`, `GET /api/v1/runs/deep-last` e `POST /api/v1/runs/report`
 
-`deep-last` → `{ started_at }`: o começo da última busca **profunda concluída** (`null` se nunca houve): é a fronteira da próxima. `POST /runs/report` `{ source, mode, started_at, created, updated, gap, reason, steps, collected, profiles_done, profiles_skipped, profile_created }` fecha uma execução profunda composta (feed + perfis) e a registra no histórico; só relatórios com `mode: "deep"` movem a fronteira.
+`deep-frontier` → `{ frontier, source, viewed_at, cursor_seq }`: a fronteira de tempo da busca profunda **do feed** (ISO em UTC). Origem, nesta ordem: `cursor_view` (visualização da entrada de `state.cursor_seq`), `latest_view` (a visualização mais recente) ou `fallback_24h` (agora − 24 h, sem truncar; `viewed_at` = `null`). Nos dois primeiros casos o `viewed_at` é convertido para America/Sao_Paulo e truncado para 00:00 daquele dia local (visto em 08/12 15:00 SP → `08/12 03:00Z`; 08/12 01:30Z ainda é o dia 07 em SP).
+
+`deep-last?mode=profiles` → `{ started_at }`: o começo da última execução **concluída** do tipo (`null` se nunca houve): fronteira da verificação de perfis (o feed não usa mais). `POST /runs/report` `{ source, mode, started_at, created, updated, gap, reason, steps, collected, profiles_done, profiles_skipped, profile_created, frontier?, frontier_source? }` fecha uma execução profunda composta (feed + perfis) e a registra no histórico; `frontier`/`frontier_source` (opcionais) guardam a fronteira usada pela profunda do feed.
 
 ### Ritmo do robô e pedidos de busca (por não lidas)
 
@@ -98,7 +100,7 @@ Histórico de execuções, da mais recente para a mais antiga: `{ items: [{ at, 
 - `POST /maintenance/purge {days=7}` → apaga as entradas **capturadas** (`captured_at`) há mais de N dias e as visualizações delas; nunca a entrada da posição de leitura; registra evento "Limpeza diária". O robô chama às 06:00 (São Paulo), uma vez por data.
 - `GET /robot/request` e `POST /robot/request/ack` → pedido de busca imediata (`{ pending, reason, threshold, unread, requested_at }`); o `ack` devolve o motivo e limpa.
 - Depois de `PUT /state`, `POST /queue/append`, `/entries/cover`, `/entries/settle` e `/entries/uncover` a API confere a contagem de não lidas contra a última guardada (`meta.unread_watch`). Se **diminuiu**: atravessar 30, 15 ou 6 cria o pedido (e uma linha `kind: "request"` no histórico); mudar para uma faixa menor com o próximo horário mais longe que o máximo da nova faixa sorteia um horário novo (linha `kind: "reschedule"`).
-- `GET /runs/deep-last?mode=deep|profiles` → fronteira de cada tipo. `mode` das execuções: `normal` | `deep` (feed) | `profiles`; `trigger` opcional guarda o motivo de uma execução pedida.
+- `GET /runs/deep-last?mode=deep|profiles` → início da última execução concluída de cada tipo (o feed usa `/runs/deep-frontier`). `mode` das execuções: `normal` | `deep` (feed) | `profiles`; `trigger` opcional guarda o motivo de uma execução pedida.
 
 ### `GET /api/v1/queue/gap?depth=25&max_age_days=3`
 

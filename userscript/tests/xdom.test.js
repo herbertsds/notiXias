@@ -769,3 +769,53 @@ test('pageMissing: post indisponível desenhado como <article> sem link conta; e
   const notFound = dom(`<main><div data-testid="primaryColumn"><div data-testid="error-detail">Esta página não existe.</div></div></main>`);
   assert.equal(Xdom.pageMissing(notFound), true);
 });
+
+// ---------- anúncios (promovidos) ----------
+const promoArticle = (id, labelHtml, text = 'conteudo') =>
+  `<div data-testid="cellInnerDiv"><article data-testid="tweet"><div data-testid="User-Name"><a href="/marca"><span>marca</span></a></div>` +
+  `${labelHtml}<a href="/marca/status/${id}"><time datetime="2026-10-03T21:00:00.000Z">21:00</time></a><div data-testid="tweetText"><span>${text}</span></div></article></div>`;
+
+test('promovido: rótulo de texto (Promovido / Promoted / Ad) ou aria-label marca o item com promoted: true', () => {
+  for (const label of ['<span>Promovido</span>', '<span>Promoted</span>', '<div><span> Ad </span></div>', '<span aria-label="Ad"></span>', '<span>Anúncio</span>']) {
+    const [it] = Xdom.readItems(dom(page(promoArticle('11', label))));
+    assert.equal(it.id, '11', label);
+    assert.equal(it.promoted, true, label);
+  }
+});
+
+test('promovido: post comum, texto que contém "ad" e post citado com rótulo não são anúncio (campo ausente)', () => {
+  const [a] = Xdom.readItems(dom(page(article({ id: '1', author: 'a' }))));
+  assert.ok(!('promoted' in a));
+  const [b] = Xdom.readItems(dom(page(promoArticle('2', '', 'Ad'))));                     // o texto do post inteiro é "Ad"
+  assert.ok(!('promoted' in b));
+  const [c] = Xdom.readItems(dom(page(promoArticle('3', '<span>Adoção</span><span>Promoção</span>'))));
+  assert.ok(!('promoted' in c));
+  const quoted = promoArticle('4', '').replace('</article>', '<div role="link" data-slot="embedded-tweet-frame"><article><span>Promoted</span></article></div></article>');
+  const [d] = Xdom.readItems(dom(page(quoted)));
+  assert.ok(!('promoted' in d));
+});
+
+test('readItemsEx: conta artigos sem link de post, separando anúncios dos demais (parse falho)', () => {
+  const bare = '<div data-testid="cellInnerDiv"><article data-testid="tweet"><span>cartão sem link</span></article></div>';
+  const html = page(article({ id: '1', author: 'a' }), article({ id: '9', author: 'x', ad: true }), bare, bare, article({ id: '2', author: 'b' }));
+  const r = Xdom.readItemsEx(dom(html));
+  assert.deepEqual(r.items.map((i) => i.id), ['1', '2']);
+  assert.equal(r.promoted, 1);   // o anúncio sem link (rótulo "Ad")
+  assert.equal(r.failed, 2);
+  assert.deepEqual(Xdom.readItems(dom(html)).map((i) => i.id), ['1', '2']);
+});
+
+test('selectedTabText: texto da aba com aria-selected=true (ou null sem abas)', () => {
+  assert.equal(Xdom.selectedTabText(dom(page(article({ id: '1', author: 'a' })))), 'Para você');
+  const d = dom('<body><div role="tablist"><div role="tab" aria-selected="false">For you</div><div role="tab" aria-selected="true"> Following </div></div></body>');
+  assert.equal(Xdom.selectedTabText(d), 'Following');
+  assert.equal(Xdom.selectedTabText(dom('<body><main></main></body>')), null);
+});
+
+test('promovido: autor com nome de exibição "Ad"/"Anúncio" (User-Name ou link de perfil) não é anúncio', () => {
+  const old = promoArticle('21', '').replace('<span>marca</span>', '<span>Ad</span>');
+  assert.ok(!('promoted' in Xdom.readItems(dom(page(old)))[0]));
+  const { articleNew, pageNew } = require('./fixtures/builders.js');
+  const nw = articleNew({ id: '22', author: 'conta_a' }).replace('Nome conta_a', 'Anúncio');
+  assert.ok(!('promoted' in Xdom.readItems(dom(pageNew(nw)))[0]));
+});

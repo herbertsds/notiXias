@@ -15,6 +15,7 @@ const Scanner = (function () {
     olderThanMs: 0, // horário (ms) da fronteira; 0 = desligado (só os limites e o fim do feed encerram a busca)
     olderRun: 0, // para após N posts ORIGINAIS CONSECUTIVOS anteriores à fronteira (0 = desligado). Repost, fixado e promovido são ignorados: não contam nem quebram a sequência
     dropPromoted: false, // true: anúncios (item.promoted) não são coletados nem contam
+    followed: null, // Set de handles (minúsculos) das contas seguidas; se vier, posts ORIGINAIS de autor fora dele são descartados (não coletados, não contam). null/vazio = sem filtro
     maxMs: 0, // limite de tempo total da busca (0 = sem limite)
   };
 
@@ -42,6 +43,7 @@ const Scanner = (function () {
     let olderRun = 0; // posts originais consecutivos antes da fronteira (sequência atual)
     let ignored = 0; // repost / fixado (ou sem horário legível): não contam para a fronteira
     let promoted = 0; // anúncios descartados
+    let notFollowed = 0; // posts originais de contas não seguidas (na prática, anúncios) descartados
     let boundaryReached = false;
     const seen = new Set();
     const byKey = new Map();
@@ -68,6 +70,7 @@ const Scanner = (function () {
         }
         seen.add(it.key);
         if (o.dropPromoted && it.promoted) { promoted++; continue; }
+        if (o.followed && o.followed.size && !it.reposter && !it.pinned && !o.followed.has(String(it.author || '').toLowerCase())) { notFollowed++; continue; }
         batchNew++;
         byKey.set(it.key, it);
         seq.splice(prev ? seq.indexOf(prev) + 1 : seq.length, 0, it);
@@ -88,7 +91,7 @@ const Scanner = (function () {
         }
       }
       env.onProgress(seq.length, steps);
-      if (env.onStep) env.onStep({ step: steps, seen: seen.size, batchNew, olderRun, ignored, promoted });
+      if (env.onStep) env.onStep({ step: steps, seen: seen.size, batchNew, olderRun, ignored, promoted, notFollowed });
 
       // Lacuna "Mostrar mais" na tela: abre e relê o mesmo trecho antes de rolar (nada é pulado). Passando do limite
       // de cliques, só conta: fica registrado que pode haver posts escondidos.
@@ -124,7 +127,7 @@ const Scanner = (function () {
         stagnant = 0;
       }
     }
-    return { seq, boundaryReached, reason, steps, expanded, gapUnresolved, olderRun, ignored, promoted };
+    return { seq, boundaryReached, reason, steps, expanded, gapUnresolved, olderRun, ignored, promoted, notFollowed };
   }
 
   return { run, DEFAULTS };

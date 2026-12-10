@@ -330,3 +330,35 @@ test('busca normal sem teto (maxCollect Infinity, maxMs 0) só para no fim do fe
   assert.equal(r.reason, 'end');
   assert.ok(r.seq.length > 80);
 });
+
+test('não seguidos: post original de autor fora da lista é descartado e não conta nem quebra a sequência', async () => {
+  const feed = timed(120);
+  const ad = idAt(T0);
+  for (const at of [35, 36, 50]) feed[at] = { id: ad + at, author: 'Anunciante', reposter: null, pinned: false, key: ad + at + '|' };
+  const r = await Scanner.run(fakeEnv(feed, { win: 6 }), { ...TIMED, followed: new Set(['a']), olderThanMs: T0 - 5 * H });
+  assert.equal(r.reason, 'time_boundary');
+  assert.equal(r.notFollowed, 3);
+  assert.ok(r.seq.every((i) => i.author === 'a'));
+  assert.equal(r.seq.length, 31 + 20);
+});
+
+test('não seguidos: repost feito por conta seguida é coletado mesmo com autor original fora da lista; post de seguido (caixa diferente) também', async () => {
+  const feed = timed(60);
+  const id = idAt(T0);
+  feed[3] = { id, author: 'Outro', reposter: 'zeca', pinned: false, key: id + '|zeca' };
+  feed[4] = { id: id + '9', author: 'A', reposter: null, pinned: false, key: id + '9|' };
+  const r = await Scanner.run(fakeEnv(feed, { win: 6 }), { ...TIMED, followed: new Set(['a']), olderThanMs: T0 - 1 * H });
+  assert.equal(r.notFollowed, 0);
+  assert.ok(r.seq.some((i) => i.reposter === 'zeca'));
+  assert.ok(r.seq.some((i) => i.author === 'A'));
+});
+
+test('não seguidos: lista vazia ou ausente (falha) = sem filtro', async () => {
+  const feed = timed(60);
+  feed[5] = { id: idAt(T0) + '1', author: 'x', reposter: null, pinned: false, key: 'x5|' };
+  for (const followed of [null, new Set()]) {
+    const r = await Scanner.run(fakeEnv(feed, { win: 6 }), { ...TIMED, followed, olderThanMs: T0 - 1 * H });
+    assert.equal(r.notFollowed, 0);
+    assert.ok(r.seq.some((i) => i.author === 'x'));
+  }
+});

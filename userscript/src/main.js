@@ -1173,6 +1173,15 @@ async function startApp() {
     }
     const modeName = deep ? 'deep' : 'normal';
     console.log('[notixias] busca ' + (deep ? 'profunda' : 'normal') + ': iniciando; fronteira=' + (ph.frontier || new Date(ph.boundary).toISOString()) + ' source=' + (ph.frontierSource || '?'));
+    // Anúncios que o rótulo não pega entram como posts de contas não seguidas: descarta posts originais de autor fora da lista.
+    let followed = null;
+    try {
+      const f = await api.following(true);
+      const hs = (f.accounts || []).map((a) => String(a.handle || '').toLowerCase()).filter(Boolean);
+      if (hs.length) followed = new Set(hs);
+    } catch (e) { /* cai no aviso abaixo */ }
+    if (!followed) console.log('[notixias] lista de seguidos indisponível; sem filtro');
+    if (token !== routeToken) return;
     let lastRead = { failed: 0, promoted: 0 };
     const env = {
       readItems: () => {
@@ -1181,7 +1190,7 @@ async function startApp() {
         return r.items;
       },
       onStep: (s) => console.log('[notixias] feed step ' + modeName + ' ' + s.step + ': vistos=' + s.seen + ' novos_no_lote=' + s.batchNew +
-        ' originais_antes_da_fronteira_na_sequencia=' + s.olderRun + ' ignorados=' + s.ignored + ' promovidos=' + s.promoted + ' promovidos_sem_link_na_tela=' + lastRead.promoted +
+        ' originais_antes_da_fronteira_na_sequencia=' + s.olderRun + ' ignorados=' + s.ignored + ' promovidos=' + s.promoted + ' nao_seguidos=' + s.notFollowed + ' promovidos_sem_link_na_tela=' + lastRead.promoted +
         ' parse_falhos_na_tela=' + lastRead.failed),
       scrollToTop: () => window.scrollTo(0, 0),
       scrollBy: (px) => window.scrollBy(0, px),
@@ -1203,7 +1212,7 @@ async function startApp() {
         return false;
       },
     };
-    const scan = await Scanner.run(env, Object.assign({}, deep ? DEEP_SCAN : NORMAL_SCAN, { olderThanMs: ph.boundary || Date.now() - 24 * 3600 * 1000 }));
+    const scan = await Scanner.run(env, Object.assign({}, deep ? DEEP_SCAN : NORMAL_SCAN, { followed, olderThanMs: ph.boundary || Date.now() - 24 * 3600 * 1000 }));
     if (token !== routeToken) return;
 
     if (scan.reason === 'cancelled') {

@@ -153,3 +153,5 @@ Correção: nova execução `following` (`?nx=following`, lê `/<seu @>/followin
 ## Modo somente manual (`ROBOT_AUTO=0`, 2026-12-10)
 
 A pedido do dono, produção roda com `ROBOT_AUTO=0` na API e no robô (`docker-compose.prod.yml`): o robô **não agenda nada** (nem normal, nem madrugada, nem profunda, nem perfis, nem releitura encadeada de seguidos) e não publica `PUT /robot/next`; só espera pedido (a cada 3 s) e roda o modo pedido por `POST /robot/run-now` (app/celular), sem intervalo mínimo. Pedido automático que sobrar é descartado. A API não cria pedidos pelos limiares 30/15/6 nem antecipa horário. Sem `ROBOT_AUTO` (ou diferente de `0`) vale tudo o que está descrito acima. Ao ligar o modo, os pedidos/horários guardados foram apagados (`robot_request`, `robot_next`, `unread_watch` em `meta` e os campos de agenda de `robot_data/status.json`).
+
+- (2026-12-10) As buscas do feed do robô descartam posts originais de contas fora da lista de seguidos (anúncios); ver `docs/03-userscript.md`. Reposts de seguidos seguem coletados.

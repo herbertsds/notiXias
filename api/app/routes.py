@@ -136,11 +136,6 @@ def post_follow_remove(body: FollowAccount, request: Request):
 
 
 # ---------- fila ----------
-@router.get("/queue/anchor")
-def get_anchor(request: Request, depth: int = Query(10, ge=1, le=200)):
-    return svc.anchor_keys(_db(request), depth)
-
-
 @router.get("/queue/gap")
 def get_gap(request: Request, depth: int = Query(25, ge=1, le=100), max_age_days: int = Query(3, ge=1, le=60)):
     return svc.gap_info(_db(request), depth, max_age_days)
@@ -164,9 +159,9 @@ def get_deep_last(request: Request, mode: Literal["deep", "profiles"] = "deep"):
     return svc.deep_last(_db(request), mode)
 
 
-@router.get("/runs/deep-frontier")
-def get_deep_frontier(request: Request):
-    return svc.deep_frontier(_db(request))
+@router.get("/runs/feed-frontier")
+def get_feed_frontier(request: Request, mode: Literal["deep", "normal"]):
+    return svc.feed_frontier(_db(request), mode)
 
 
 @router.get("/robot/policy")

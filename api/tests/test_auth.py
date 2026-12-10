@@ -3,7 +3,7 @@ import pytest
 ROTAS = [
     ("get", "/api/v1/state"),
     ("get", "/api/v1/queue"),
-    ("get", "/api/v1/queue/anchor"),
+    ("get", "/api/v1/runs/feed-frontier?mode=normal"),
     ("get", "/api/v1/export"),
     ("get", "/api/v1/health/skeleton"),
 ]

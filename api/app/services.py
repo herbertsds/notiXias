@@ -503,7 +503,7 @@ def append_items(
     gap = bool(not anchor_found and had_entries and stats["created"] > 0)
     reason = None
     if scan is not None:
-        reason = "gap_unresolved" if scan.reason == "anchor" and scan.gap_unresolved else scan.reason
+        reason = "gap_unresolved" if scan.reason in ("time_boundary", "anchor") and scan.gap_unresolved else scan.reason
     if gap:
         db.entries.update_one(
             {"seq": stats["first_new_seq"]}, {"$set": {"gap_before": True, "gap_reason": reason or "unknown"}}
@@ -555,14 +555,6 @@ def settle_cover(db, covered_by: int, present_ids: list[str]) -> dict:
     return {"confirmed": confirmed, "released": released}
 
 
-def anchor_keys(db, depth: int) -> dict:
-    docs = list(db.entries.find({}, {"appearance_keys": 1, "seq": 1}).sort("seq", DESCENDING).limit(depth))
-    keys: list[str] = []
-    for d in docs:
-        keys.extend(d["appearance_keys"])
-    return {"keys": keys, "last_seq": docs[0]["seq"] if docs else None}
-
-
 # ---------- histórico de execuções ----------
 def _trigger(run) -> dict:
     t = getattr(run, "trigger", None)
@@ -571,6 +563,10 @@ def _trigger(run) -> dict:
 
 def record_run(db, run, *, ok: bool, result: dict | None = None, scan=None, anchor_found: bool | None = None, error: str | None = None) -> None:
     doc = {"at": now(), "source": run.source, "mode": run.mode, "ok": ok, **_trigger(run)}
+    if getattr(run, "started_at", None) is not None:
+        doc["started_at"] = run.started_at  # início real da busca: a fronteira da próxima busca normal depende dele
+    if getattr(run, "frontier", None) is not None:
+        doc.update(frontier=run.frontier, frontier_source=run.frontier_source)
     if ok and result is not None:
         doc.update(
             created=result["created"], updated=result["updated"], gap=result["gap"], anchor_found=anchor_found,
@@ -611,7 +607,7 @@ def _iso_utc(dt: datetime) -> str:
     return dt.astimezone(timezone.utc).isoformat()
 
 
-def deep_frontier(db) -> dict:
+def _deep_frontier(db) -> dict:
     """Fronteira da busca profunda do feed: o início (00:00 em America/Sao_Paulo) do dia em que o dono viu pela
     última vez a entrada em que parou. Origem, em ordem: visualização da entrada do cursor de leitura ("cursor_view"),
     a visualização mais recente ("latest_view") ou, sem nenhuma, agora - 24 h sem truncar ("fallback_24h")."""
@@ -633,6 +629,39 @@ def deep_frontier(db) -> dict:
     local = viewed_at.astimezone(SP_TZ)
     midnight = datetime(local.year, local.month, local.day, tzinfo=SP_TZ)  # 00:00 local; o fuso do Brasil não tem horário de verão desde 2019
     return {"frontier": _iso_utc(midnight), "source": source, "viewed_at": _iso_utc(viewed_at), "cursor_seq": cursor}
+
+
+NORMAL_FRONTIER_MARGIN = timedelta(minutes=30)  # folga antes do início da última busca (o X reordena e atrasa posts)
+
+
+def _normal_frontier(db) -> dict:
+    """Fronteira da busca normal do feed: o início da ÚLTIMA execução do FEED (normal ou profunda; perfis não contam) que
+    terminou bem e gravou resultados (`created` > 0), menos 30 min ("last_run"). A referência de cada execução é o
+    `started_at`; execuções antigas, sem ele, usam `at` (fim do envio; a margem de 30 min cobre a duração da busca).
+    A mais recente pela referência vence. Sem nenhuma, agora - 24 h ("fallback_24h")."""
+    found = list(db.runs.aggregate([
+        {"$match": {"mode": {"$in": ["normal", "deep"]}, "ok": True, "created": {"$gt": 0}}},
+        {"$addFields": {"ref": {"$ifNull": ["$started_at", "$at"]}}},
+        {"$match": {"ref": {"$type": "date"}}},
+        {"$sort": {"ref": -1, "_id": -1}},
+        {"$limit": 1},
+    ]))
+    run = found[0] if found else None
+    if not run:
+        return {"frontier": _iso_utc(now() - timedelta(hours=24)), "source": "fallback_24h", "run": None}
+    started = run["ref"]
+    if started.tzinfo is None:
+        started = started.replace(tzinfo=timezone.utc)
+    return {
+        "frontier": _iso_utc(started - NORMAL_FRONTIER_MARGIN),
+        "source": "last_run",
+        "run": {"mode": run["mode"], "started_at": _iso_utc(started), "created": run["created"]},
+    }
+
+
+def feed_frontier(db, mode: str) -> dict:
+    """Fronteira de tempo da busca do feed: `deep` (busca profunda) ou `normal`."""
+    return _deep_frontier(db) if mode == "deep" else _normal_frontier(db)
 
 
 def list_runs(db, limit: int) -> dict:

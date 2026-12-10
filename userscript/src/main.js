@@ -17,15 +17,15 @@ async function startApp() {
     videoSpeed: 1, // velocidade dos vídeos (botão sobre o vídeo; o X no celular não tem controle)
     bot: false, // robô do servidor (navegador sem tela): só busca novas, nunca abre/lê entradas nem mexe na posição
   };
-  const SCAN = { initialBackfill: 40, maxSteps: 150, maxCollect: 400, stepDelayMs: [900, 1700], stepFraction: 0.7, anchorDepth: 100, knownRun: 5, minKnown: 25 };
-  // O robô roda sem pessoa olhando e com intervalos longos entre as buscas: aceita rolar mais antes de desistir.
-  const BOT_SCAN = { maxSteps: 400, maxCollect: 800 };
-  // Busca profunda: sem limite de passos. A fronteira vem da API (GET /runs/deep-frontier: meia-noite, em São Paulo, do dia
-  // em que o dono viu pela última vez onde parou). Para após 20 posts ORIGINAIS CONSECUTIVOS anteriores à fronteira (repost,
-  // fixado e promovido não contam nem quebram a sequência; um original mais novo zera). Anúncios não são coletados.
-  // Limites: 900 posts ou 45 min.
-  const DEEP_SCAN = { maxSteps: 1e9, maxCollect: 900, ignoreAnchor: true, olderRun: 20, dropPromoted: true, maxMs: 45 * 60 * 1000 };
-  const DEEP_ANCHOR_DEPTH = 50;
+  // Busca do feed (normal e profunda): mesmo motor, de TEMPO, com fronteiras diferentes, ambas vindas da API
+  // (GET /runs/feed-frontier?mode=normal|deep; sem a API, agora - 24 h). Para após 20 posts ORIGINAIS CONSECUTIVOS anteriores à
+  // fronteira (repost, fixado e promovido não contam nem quebram a sequência; um original mais novo zera). Anúncios não são
+  // coletados. Sem limite de passos; o robô roda sem pessoa olhando, então aceita buscas longas.
+  //   normal:   fronteira = início da última busca do feed que gravou posts - 30 min. Limites: 800 posts ou 20 min.
+  //   profunda: fronteira = meia-noite (São Paulo) do dia em que o dono viu pela última vez onde parou. Limites: 900 posts ou 45 min.
+  const FEED_SCAN = { maxSteps: 1e9, stepDelayMs: [900, 1700], stepFraction: 0.7, olderRun: 20, dropPromoted: true };
+  const NORMAL_SCAN = Object.assign({}, FEED_SCAN, { maxCollect: 800, maxMs: 20 * 60 * 1000 });
+  const DEEP_SCAN = Object.assign({}, FEED_SCAN, { maxCollect: 900, maxMs: 45 * 60 * 1000 });
   const PROFILE_PAUSE_MS = [1500, 4000]; // pausa entre um perfil e o seguinte
   const PROFILE_MAX_FAILS = 5; // perfis seguidos sem conseguir ler antes de desistir da verificação
   const FETCH_STALE_MS = 60 * 60 * 1000; // uma busca profunda no feed pode durar até 45 min
@@ -1023,21 +1023,19 @@ async function startApp() {
       const failedRecently = Date.now() - gm.get('nx_follow_fail_at', 0) < 24 * 3600 * 1000;
       if (!f.last_full_at && !failedRecently && !cfg.bot) return startFollowingRefresh({ then: 'fetch', deep: !!deep });
     } catch (e) { /* sem a lista, a busca ainda funciona (usa o aprendido do feed) */ }
-    if (deep) {
-      // Fronteira da busca profunda do feed: calculada pela API (dia local da última visualização; ver docs/04-api.md).
-      let boundary = Date.now() - 24 * 3600 * 1000;
-      let frontier = new Date(boundary).toISOString();
-      let frontierSource = 'fallback_24h';
-      try {
-        const f = await api.deepFrontier();
-        const t = new Date(f.frontier).getTime();
-        if (Number.isFinite(t)) { boundary = t; frontier = f.frontier; frontierSource = f.source; }
-      } catch (e) { /* sem a rota: usa agora - 24 h */ }
-      console.log('[notixias] busca profunda: fronteira=' + frontier + ' source=' + frontierSource);
-      setPhase('fetching', { deep: true, boundary, frontier, frontierSource, startedAt: new Date().toISOString() });
-    } else {
-      setPhase('fetching', { deep: false });
-    }
+    // Fronteira de tempo calculada pela API (ver docs/04-api.md). `startedAt` = início real da busca: a fronteira da
+    // próxima busca normal parte dele.
+    const startedAt = new Date().toISOString();
+    let boundary = Date.now() - 24 * 3600 * 1000;
+    let frontier = new Date(boundary).toISOString();
+    let frontierSource = 'fallback_24h';
+    try {
+      const f = await api.feedFrontier(deep ? 'deep' : 'normal');
+      const t = new Date(f.frontier).getTime();
+      if (Number.isFinite(t)) { boundary = t; frontier = f.frontier; frontierSource = f.source; }
+    } catch (e) { /* sem a rota: usa agora - 24 h */ }
+    console.log('[notixias] busca ' + (deep ? 'profunda' : 'normal') + ': fronteira=' + frontier + ' source=' + frontierSource);
+    setPhase('fetching', { deep: !!deep, boundary, frontier, frontierSource, startedAt });
     if (Core.isFeedPath(feed.url, location.pathname)) onRoute();
     else go(feed.url);
   }
@@ -1114,16 +1112,16 @@ async function startApp() {
 
     const ph = getPhase();
     const deep = !!ph.deep;
-    if (deep && feed.tab_index != null && location.pathname.replace(/\/+$/, '') === '/home') {
-      // A busca profunda só vale na aba Seguindo: em "Para você" o horário dos posts não ordena o feed.
+    if (feed.tab_index != null && location.pathname.replace(/\/+$/, '') === '/home') {
+      // A busca (normal ou profunda) só vale na aba Seguindo: em "Para você" o horário dos posts não ordena o feed.
       const tab = Xdom.selectedTabText(document);
       if (tab !== null && !/seguindo|following/i.test(tab)) {
-        console.log('[notixias] wrong_tab: aba selecionada="' + tab + '" (esperada: Seguindo); busca profunda abortada');
-        return failFetch('Aba errada (wrong_tab): "' + tab + '" está selecionada, e a busca profunda exige Seguindo.', first, 'wrong_tab');
+        console.log('[notixias] wrong_tab: aba selecionada="' + tab + '" (esperada: Seguindo); busca ' + (deep ? 'profunda' : 'normal') + ' abortada');
+        return failFetch('Aba errada (wrong_tab): "' + tab + '" está selecionada, e a busca exige Seguindo.', first, 'wrong_tab');
       }
     }
-    if (deep) console.log('[notixias] busca profunda: iniciando; fronteira=' + (ph.frontier || new Date(ph.boundary).toISOString()) + ' source=' + (ph.frontierSource || '?'));
-    const anchor = await api.anchor(deep ? DEEP_ANCHOR_DEPTH : SCAN.anchorDepth);
+    const modeName = deep ? 'deep' : 'normal';
+    console.log('[notixias] busca ' + (deep ? 'profunda' : 'normal') + ': iniciando; fronteira=' + (ph.frontier || new Date(ph.boundary).toISOString()) + ' source=' + (ph.frontierSource || '?'));
     let lastRead = { failed: 0, promoted: 0 };
     const env = {
       readItems: () => {
@@ -1131,9 +1129,9 @@ async function startApp() {
         lastRead = r;
         return r.items;
       },
-      onStep: deep ? (s) => console.log('[notixias] deep step ' + s.step + ': vistos=' + s.seen + ' novos_no_lote=' + s.batchNew +
+      onStep: (s) => console.log('[notixias] feed step ' + modeName + ' ' + s.step + ': vistos=' + s.seen + ' novos_no_lote=' + s.batchNew +
         ' originais_antes_da_fronteira_na_sequencia=' + s.olderRun + ' ignorados=' + s.ignored + ' promovidos=' + s.promoted + ' promovidos_sem_link_na_tela=' + lastRead.promoted +
-        ' parse_falhos_na_tela=' + lastRead.failed) : undefined,
+        ' parse_falhos_na_tela=' + lastRead.failed),
       scrollToTop: () => window.scrollTo(0, 0),
       scrollBy: (px) => window.scrollBy(0, px),
       scrollHeight: () => document.documentElement.scrollHeight,
@@ -1154,8 +1152,7 @@ async function startApp() {
         return false;
       },
     };
-    const base = cfg.bot ? Object.assign({}, SCAN, BOT_SCAN) : SCAN;
-    const scan = await Scanner.run(env, deep ? Object.assign({}, base, DEEP_SCAN, { olderThanMs: ph.boundary }) : base, anchor.keys);
+    const scan = await Scanner.run(env, Object.assign({}, deep ? DEEP_SCAN : NORMAL_SCAN, { olderThanMs: ph.boundary || Date.now() - 24 * 3600 * 1000 }));
     if (token !== routeToken) return;
 
     if (scan.reason === 'cancelled') {
@@ -1165,14 +1162,16 @@ async function startApp() {
       if (st.current) { await openEntry(st.current); return; }
       return;
     }
-    if (!scan.seq.filter((i) => !i.known).length && !anchor.keys.length) return failFetch('A busca terminou sem capturar nenhum post.');
+    if (!scan.seq.length) return failFetch('A busca terminou sem capturar nenhum post.');
 
     const res = await api.append({
       items: Core.clusterize(scan.seq).map(Core.toApiItem),
-      anchor_found: scan.anchorFound && !scan.gapUnresolved,  // lacuna não aberta = pode haver posts escondidos
+      anchor_found: scan.boundaryReached && !scan.gapUnresolved,  // chegou à fronteira sem lacuna não aberta; senão a API marca "pode haver lacuna"
       batch_id: Core.newBatchId(),
       // diagnóstico: por que a busca parou (fica na lacuna e no lote, para a causa não precisar ser adivinhada)
-      run: deep ? undefined : runMeta('normal'), // a profunda do feed registra a execução com o relatório, logo abaixo
+      // A normal registra a execução aqui (com o início real e a fronteira: a próxima fronteira parte do `started_at`); a profunda do
+      // feed registra com o relatório, logo abaixo.
+      run: deep ? undefined : Object.assign(runMeta('normal'), { started_at: ph.startedAt, frontier: ph.frontier, frontier_source: ph.frontierSource }),
       scan: { reason: scan.reason || 'unknown', steps: scan.steps || 0, collected: scan.seq.length, gap_unresolved: scan.gapUnresolved || 0 },
     });
     if (deep) {
@@ -1188,7 +1187,7 @@ async function startApp() {
     setPhase('idle');
     if (cfg.bot) {
       // Robô: não abre nada (abrir uma entrada registraria leitura e mexeria na posição). Só informa o resultado.
-      botDone({ ok: true, created: res.created, updated: res.updated, gap: !!res.gap, reason: scan.reason, steps: scan.steps, anchor_found: scan.anchorFound });
+      botDone({ ok: true, created: res.created, updated: res.updated, gap: !!res.gap, reason: scan.reason, steps: scan.steps });
       return;
     }
 

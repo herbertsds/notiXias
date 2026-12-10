@@ -48,11 +48,11 @@ O servidor nunca fala com o X. O X só é acessado pelo navegador do dono, com e
 ### F3 — Buscar novas (fila acabou, ou pedido manual)
 
 1. O script mostra uma **tela própria em tela cheia** ("buscando novas…") e vai para o feed configurado.
-2. Obtém as chaves âncora (`GET /queue/anchor`).
-3. Rola o feed em passos moderados, lendo os posts visíveis em cada passo, até **reencontrar uma âncora**, ou até um limite de passos/posts, ou o fim do feed.
+2. Obtém a fronteira de tempo (`GET /runs/feed-frontier?mode=normal`).
+3. Rola o feed em passos moderados, lendo os posts visíveis em cada passo, até **20 posts originais seguidos anteriores à fronteira**, ou até um limite de posts/tempo, ou o fim do feed.
 4. Envia o lote capturado, em ordem de aparição no feed (do mais novo ao mais antigo), para `POST /queue/append`. A API inverte para a ordem de leitura, aplica as regras de merge e devolve o resumo.
 5. Se houve entradas novas, vai para a primeira nova. Se não, avisa "você está em dia" e volta ao último post.
-6. Se a âncora não foi reencontrada, a primeira entrada nova é marcada com `gap_before` e a UI avisa.
+6. Se a fronteira não foi alcançada, a primeira entrada nova é marcada com `gap_before` e a UI avisa.
 
 ### F4 — Thread (verificação na hora da leitura)
 

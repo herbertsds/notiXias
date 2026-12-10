@@ -135,13 +135,13 @@ const Core = (function () {
 
   // ---- histórico de execuções (menu ⋯ -> Execuções) ----
   const STOP_REASON = {
-    anchor: 'chegou ao que já estava salvo',
+    anchor: 'chegou ao que já estava salvo', // anchor e backfill: só em execuções antigas do histórico
     backfill: 'primeira carga',
     max_steps: 'parou no limite de rolagem',
     max_collect: 'parou no limite de posts',
     end: 'chegou ao fim do feed',
     gap_unresolved: 'ficou lacuna "Mostrar mais" sem abrir',
-    time_boundary: 'chegou à última verificação profunda',
+    time_boundary: 'chegou à fronteira de tempo',
     max_time: 'parou no limite de tempo',
   };
 
@@ -1679,26 +1679,23 @@ const Following = (function () {
 if (typeof module !== 'undefined' && module.exports) module.exports = Following;
 
 // ---- scanner.js ----
-// scanner: rola o feed e coleta aparições até reencontrar uma âncora. Todo efeito colateral passa por `env`
-// (rolagem, leitura do DOM, tempo), o que permite simular um feed nos testes.
+// scanner: rola o feed e coleta aparições até a fronteira de TEMPO (busca normal e profunda usam o mesmo motor, com
+// fronteiras diferentes). Todo efeito colateral passa por `env` (rolagem, leitura do DOM, tempo), o que permite simular
+// um feed nos testes.
 const Scanner = (function () {
   const DEFAULTS = {
-    initialBackfill: 40,
     maxSteps: 150,
     maxCollect: 400,
     stepDelayMs: [900, 1700],
     stepFraction: 0.7,
     settleMs: 800,
-    knownRun: 5, // itens CONHECIDOS seguidos necessários para encerrar...
-    minKnown: 25, // ...e total mínimo de conhecidos vistos (cobre conversas que sobem no feed abaixo de uma sequência longa de conhecidos)
     settlePolls: 4, // esperas extras (pollMs) por itens novos quando o X ainda não desenhou nada
     pollMs: 500,
     maxExpand: 40, // cliques máximos em "Mostrar mais" (lacunas) por busca
-    // Busca profunda: em vez da âncora, vai até a fronteira de TEMPO (a última verificação profunda).
-    olderThanMs: 0, // horário (ms) da fronteira; 0 = desligado
+    // Fronteira de TEMPO (busca normal: início da última busca - 30 min; profunda: meia-noite do dia da última leitura).
+    olderThanMs: 0, // horário (ms) da fronteira; 0 = desligado (só os limites e o fim do feed encerram a busca)
     olderRun: 0, // para após N posts ORIGINAIS CONSECUTIVOS anteriores à fronteira (0 = desligado). Repost, fixado e promovido são ignorados: não contam nem quebram a sequência
     dropPromoted: false, // true: anúncios (item.promoted) não são coletados nem contam
-    ignoreAnchor: false, // true: itens conhecidos não encerram a busca (só a fronteira, o fim do feed ou os limites)
     maxMs: 0, // limite de tempo total da busca (0 = sem limite)
   };
 
@@ -1713,29 +1710,23 @@ const Scanner = (function () {
   //        expandTop()? (opcional: clica em "Ver novos posts" antes de começar),
   //        onStep(stats)? (opcional: chamado a cada leitura com { step, seen, batchNew, olderRun, ignored, promoted }) }
   //
-  // Por que NÃO parar no primeiro item conhecido: o X reagrupa conversas (um post antigo com respostas novas
-  // sobe no feed junto delas), então um item conhecido pode aparecer ACIMA de itens novos. A busca só termina
-  // depois de `knownRun` itens conhecidos consecutivos E de ter visto `minKnown` conhecidos no total (ou todas as âncoras).
+  // Por que a fronteira é de TEMPO e exige `olderRun` posts originais consecutivos antes dela: o X reagrupa conversas (um post
+  // antigo com respostas novas sobe no feed junto delas) e não ordena o feed estritamente por horário, então um único post
+  // antigo não prova que acabaram os novos.
   //
-  // Devolve { seq, anchorFound, reason, steps, expanded, gapUnresolved }. `seq` traz todos os itens lidos, do mais novo ao mais antigo,
-  // cada um com `known` (já está na fila); os conhecidos servem de contexto para reconhecer conversas.
-  async function run(env, options, anchorKeys) {
+  // Devolve { seq, boundaryReached, reason, steps, expanded, gapUnresolved, olderRun, ignored, promoted }. `seq` traz todos os
+  // itens lidos, do mais novo ao mais antigo. `boundaryReached` = parou pela fronteira (sem lacuna); `reason` = time_boundary |
+  // cancelled | max_collect | max_steps | max_time | end.
+  async function run(env, options) {
     const o = Object.assign({}, DEFAULTS, options || {});
     const t0 = Date.now();
     let olderRun = 0; // posts originais consecutivos antes da fronteira (sequência atual)
     let ignored = 0; // repost / fixado (ou sem horário legível): não contam para a fronteira
     let promoted = 0; // anúncios descartados
     let boundaryReached = false;
-    const known = new Set(anchorKeys || []);
-    const need = Math.max(1, Math.min(o.knownRun, known.size || 1));
-    const needTotal = Math.min(o.minKnown, known.size);
     const seen = new Set();
     const byKey = new Map();
     const seq = [];
-    let fresh = 0; // itens novos (desconhecidos)
-    let consecutive = 0;
-    let knownTotal = 0;
-    let anchorFound = false;
     let stagnant = 0;
     let steps = 0;
     let reason = '';
@@ -1759,18 +1750,9 @@ const Scanner = (function () {
         seen.add(it.key);
         if (o.dropPromoted && it.promoted) { promoted++; continue; }
         batchNew++;
-        const isKnown = known.has(it.key);
-        const obj = Object.assign({}, it, { known: isKnown });
-        byKey.set(it.key, obj);
-        seq.splice(prev ? seq.indexOf(prev) + 1 : seq.length, 0, obj);
-        prev = obj;
-        if (isKnown) {
-          consecutive++;
-          knownTotal++;
-        } else {
-          consecutive = 0;
-          fresh++;
-        }
+        byKey.set(it.key, it);
+        seq.splice(prev ? seq.indexOf(prev) + 1 : seq.length, 0, it);
+        prev = it;
         if (o.olderThanMs) {
           const created = it.reposter || it.pinned ? null : snowflakeMs(it.id);
           if (created === null) {
@@ -1779,24 +1761,19 @@ const Scanner = (function () {
             olderRun++;
             if (o.olderRun && olderRun >= o.olderRun) {
               boundaryReached = true;
-              anchorFound = true;
               break;
             }
           } else {
             olderRun = 0; // um original dentro da janela zera a sequência
           }
         }
-        if (!o.ignoreAnchor && known.size && consecutive >= need && knownTotal >= needTotal) {
-          anchorFound = true;
-          break;
-        }
       }
-      env.onProgress(fresh, steps);
+      env.onProgress(seq.length, steps);
       if (env.onStep) env.onStep({ step: steps, seen: seen.size, batchNew, olderRun, ignored, promoted });
 
       // Lacuna "Mostrar mais" na tela: abre e relê o mesmo trecho antes de rolar (nada é pulado). Passando do limite
       // de cliques, só conta: fica registrado que pode haver posts escondidos.
-      if (!anchorFound && env.expand) {
+      if (!boundaryReached && env.expand) {
         const ex = env.expand(expanded < o.maxExpand); // { found, clicked }
         if (ex.clicked) {
           expanded++;
@@ -1806,9 +1783,8 @@ const Scanner = (function () {
         gapUnresolved += ex.found;
       }
 
-      if (anchorFound) { reason = boundaryReached ? 'time_boundary' : 'anchor'; break; }
+      if (boundaryReached) { reason = 'time_boundary'; break; }
       if (env.isCancelled()) { reason = 'cancelled'; break; }
-      if (!o.olderThanMs && known.size === 0 && fresh >= o.initialBackfill) { reason = 'backfill'; break; }
       if (seq.length >= o.maxCollect) { reason = 'max_collect'; break; }
       if (steps >= o.maxSteps) { reason = 'max_steps'; break; }
       if (o.maxMs && Date.now() - t0 > o.maxMs) { reason = 'max_time'; break; }
@@ -1829,7 +1805,7 @@ const Scanner = (function () {
         stagnant = 0;
       }
     }
-    return { seq, anchorFound, reason, steps, expanded, gapUnresolved, olderRun, ignored, promoted };
+    return { seq, boundaryReached, reason, steps, expanded, gapUnresolved, olderRun, ignored, promoted };
   }
 
   return { run, DEFAULTS };
@@ -1947,7 +1923,6 @@ const Api = (function () {
     return {
       state: () => call('GET', '/state'),
       putState: (body) => call('PUT', '/state', { body }),
-      anchor: (depth) => call('GET', '/queue/anchor', { params: { depth } }),
       append: (body) => call('POST', '/queue/append', { body }),
       runs: (limit) => call('GET', '/runs', { params: { limit } }),
       runNow: (body) => call('POST', '/robot/run-now', { body }),
@@ -1955,7 +1930,7 @@ const Api = (function () {
       putSession: (body) => call('PUT', '/robot/session', { body }),
       runFailed: (body) => call('POST', '/runs', { body }),
       runReport: (body) => call('POST', '/runs/report', { body }),
-      deepFrontier: () => call('GET', '/runs/deep-frontier'),
+      feedFrontier: (mode) => call('GET', '/runs/feed-frontier', { params: { mode } }),
       deepLast: (mode) => call('GET', '/runs/deep-last', { params: { mode } }),
       queue: (params) => call('GET', '/queue', { params }),
       entry: (seq) => call('GET', '/entries/' + seq),
@@ -2443,15 +2418,15 @@ async function startApp() {
     videoSpeed: 1, // velocidade dos vídeos (botão sobre o vídeo; o X no celular não tem controle)
     bot: false, // robô do servidor (navegador sem tela): só busca novas, nunca abre/lê entradas nem mexe na posição
   };
-  const SCAN = { initialBackfill: 40, maxSteps: 150, maxCollect: 400, stepDelayMs: [900, 1700], stepFraction: 0.7, anchorDepth: 100, knownRun: 5, minKnown: 25 };
-  // O robô roda sem pessoa olhando e com intervalos longos entre as buscas: aceita rolar mais antes de desistir.
-  const BOT_SCAN = { maxSteps: 400, maxCollect: 800 };
-  // Busca profunda: sem limite de passos. A fronteira vem da API (GET /runs/deep-frontier: meia-noite, em São Paulo, do dia
-  // em que o dono viu pela última vez onde parou). Para após 20 posts ORIGINAIS CONSECUTIVOS anteriores à fronteira (repost,
-  // fixado e promovido não contam nem quebram a sequência; um original mais novo zera). Anúncios não são coletados.
-  // Limites: 900 posts ou 45 min.
-  const DEEP_SCAN = { maxSteps: 1e9, maxCollect: 900, ignoreAnchor: true, olderRun: 20, dropPromoted: true, maxMs: 45 * 60 * 1000 };
-  const DEEP_ANCHOR_DEPTH = 50;
+  // Busca do feed (normal e profunda): mesmo motor, de TEMPO, com fronteiras diferentes, ambas vindas da API
+  // (GET /runs/feed-frontier?mode=normal|deep; sem a API, agora - 24 h). Para após 20 posts ORIGINAIS CONSECUTIVOS anteriores à
+  // fronteira (repost, fixado e promovido não contam nem quebram a sequência; um original mais novo zera). Anúncios não são
+  // coletados. Sem limite de passos; o robô roda sem pessoa olhando, então aceita buscas longas.
+  //   normal:   fronteira = início da última busca do feed que gravou posts - 30 min. Limites: 800 posts ou 20 min.
+  //   profunda: fronteira = meia-noite (São Paulo) do dia em que o dono viu pela última vez onde parou. Limites: 900 posts ou 45 min.
+  const FEED_SCAN = { maxSteps: 1e9, stepDelayMs: [900, 1700], stepFraction: 0.7, olderRun: 20, dropPromoted: true };
+  const NORMAL_SCAN = Object.assign({}, FEED_SCAN, { maxCollect: 800, maxMs: 20 * 60 * 1000 });
+  const DEEP_SCAN = Object.assign({}, FEED_SCAN, { maxCollect: 900, maxMs: 45 * 60 * 1000 });
   const PROFILE_PAUSE_MS = [1500, 4000]; // pausa entre um perfil e o seguinte
   const PROFILE_MAX_FAILS = 5; // perfis seguidos sem conseguir ler antes de desistir da verificação
   const FETCH_STALE_MS = 60 * 60 * 1000; // uma busca profunda no feed pode durar até 45 min
@@ -3449,21 +3424,19 @@ async function startApp() {
       const failedRecently = Date.now() - gm.get('nx_follow_fail_at', 0) < 24 * 3600 * 1000;
       if (!f.last_full_at && !failedRecently && !cfg.bot) return startFollowingRefresh({ then: 'fetch', deep: !!deep });
     } catch (e) { /* sem a lista, a busca ainda funciona (usa o aprendido do feed) */ }
-    if (deep) {
-      // Fronteira da busca profunda do feed: calculada pela API (dia local da última visualização; ver docs/04-api.md).
-      let boundary = Date.now() - 24 * 3600 * 1000;
-      let frontier = new Date(boundary).toISOString();
-      let frontierSource = 'fallback_24h';
-      try {
-        const f = await api.deepFrontier();
-        const t = new Date(f.frontier).getTime();
-        if (Number.isFinite(t)) { boundary = t; frontier = f.frontier; frontierSource = f.source; }
-      } catch (e) { /* sem a rota: usa agora - 24 h */ }
-      console.log('[notixias] busca profunda: fronteira=' + frontier + ' source=' + frontierSource);
-      setPhase('fetching', { deep: true, boundary, frontier, frontierSource, startedAt: new Date().toISOString() });
-    } else {
-      setPhase('fetching', { deep: false });
-    }
+    // Fronteira de tempo calculada pela API (ver docs/04-api.md). `startedAt` = início real da busca: a fronteira da
+    // próxima busca normal parte dele.
+    const startedAt = new Date().toISOString();
+    let boundary = Date.now() - 24 * 3600 * 1000;
+    let frontier = new Date(boundary).toISOString();
+    let frontierSource = 'fallback_24h';
+    try {
+      const f = await api.feedFrontier(deep ? 'deep' : 'normal');
+      const t = new Date(f.frontier).getTime();
+      if (Number.isFinite(t)) { boundary = t; frontier = f.frontier; frontierSource = f.source; }
+    } catch (e) { /* sem a rota: usa agora - 24 h */ }
+    console.log('[notixias] busca ' + (deep ? 'profunda' : 'normal') + ': fronteira=' + frontier + ' source=' + frontierSource);
+    setPhase('fetching', { deep: !!deep, boundary, frontier, frontierSource, startedAt });
     if (Core.isFeedPath(feed.url, location.pathname)) onRoute();
     else go(feed.url);
   }
@@ -3540,16 +3513,16 @@ async function startApp() {
 
     const ph = getPhase();
     const deep = !!ph.deep;
-    if (deep && feed.tab_index != null && location.pathname.replace(/\/+$/, '') === '/home') {
-      // A busca profunda só vale na aba Seguindo: em "Para você" o horário dos posts não ordena o feed.
+    if (feed.tab_index != null && location.pathname.replace(/\/+$/, '') === '/home') {
+      // A busca (normal ou profunda) só vale na aba Seguindo: em "Para você" o horário dos posts não ordena o feed.
       const tab = Xdom.selectedTabText(document);
       if (tab !== null && !/seguindo|following/i.test(tab)) {
-        console.log('[notixias] wrong_tab: aba selecionada="' + tab + '" (esperada: Seguindo); busca profunda abortada');
-        return failFetch('Aba errada (wrong_tab): "' + tab + '" está selecionada, e a busca profunda exige Seguindo.', first, 'wrong_tab');
+        console.log('[notixias] wrong_tab: aba selecionada="' + tab + '" (esperada: Seguindo); busca ' + (deep ? 'profunda' : 'normal') + ' abortada');
+        return failFetch('Aba errada (wrong_tab): "' + tab + '" está selecionada, e a busca exige Seguindo.', first, 'wrong_tab');
       }
     }
-    if (deep) console.log('[notixias] busca profunda: iniciando; fronteira=' + (ph.frontier || new Date(ph.boundary).toISOString()) + ' source=' + (ph.frontierSource || '?'));
-    const anchor = await api.anchor(deep ? DEEP_ANCHOR_DEPTH : SCAN.anchorDepth);
+    const modeName = deep ? 'deep' : 'normal';
+    console.log('[notixias] busca ' + (deep ? 'profunda' : 'normal') + ': iniciando; fronteira=' + (ph.frontier || new Date(ph.boundary).toISOString()) + ' source=' + (ph.frontierSource || '?'));
     let lastRead = { failed: 0, promoted: 0 };
     const env = {
       readItems: () => {
@@ -3557,9 +3530,9 @@ async function startApp() {
         lastRead = r;
         return r.items;
       },
-      onStep: deep ? (s) => console.log('[notixias] deep step ' + s.step + ': vistos=' + s.seen + ' novos_no_lote=' + s.batchNew +
+      onStep: (s) => console.log('[notixias] feed step ' + modeName + ' ' + s.step + ': vistos=' + s.seen + ' novos_no_lote=' + s.batchNew +
         ' originais_antes_da_fronteira_na_sequencia=' + s.olderRun + ' ignorados=' + s.ignored + ' promovidos=' + s.promoted + ' promovidos_sem_link_na_tela=' + lastRead.promoted +
-        ' parse_falhos_na_tela=' + lastRead.failed) : undefined,
+        ' parse_falhos_na_tela=' + lastRead.failed),
       scrollToTop: () => window.scrollTo(0, 0),
       scrollBy: (px) => window.scrollBy(0, px),
       scrollHeight: () => document.documentElement.scrollHeight,
@@ -3580,8 +3553,7 @@ async function startApp() {
         return false;
       },
     };
-    const base = cfg.bot ? Object.assign({}, SCAN, BOT_SCAN) : SCAN;
-    const scan = await Scanner.run(env, deep ? Object.assign({}, base, DEEP_SCAN, { olderThanMs: ph.boundary }) : base, anchor.keys);
+    const scan = await Scanner.run(env, Object.assign({}, deep ? DEEP_SCAN : NORMAL_SCAN, { olderThanMs: ph.boundary || Date.now() - 24 * 3600 * 1000 }));
     if (token !== routeToken) return;
 
     if (scan.reason === 'cancelled') {
@@ -3591,14 +3563,16 @@ async function startApp() {
       if (st.current) { await openEntry(st.current); return; }
       return;
     }
-    if (!scan.seq.filter((i) => !i.known).length && !anchor.keys.length) return failFetch('A busca terminou sem capturar nenhum post.');
+    if (!scan.seq.length) return failFetch('A busca terminou sem capturar nenhum post.');
 
     const res = await api.append({
       items: Core.clusterize(scan.seq).map(Core.toApiItem),
-      anchor_found: scan.anchorFound && !scan.gapUnresolved,  // lacuna não aberta = pode haver posts escondidos
+      anchor_found: scan.boundaryReached && !scan.gapUnresolved,  // chegou à fronteira sem lacuna não aberta; senão a API marca "pode haver lacuna"
       batch_id: Core.newBatchId(),
       // diagnóstico: por que a busca parou (fica na lacuna e no lote, para a causa não precisar ser adivinhada)
-      run: deep ? undefined : runMeta('normal'), // a profunda do feed registra a execução com o relatório, logo abaixo
+      // A normal registra a execução aqui (com o início real e a fronteira: a próxima fronteira parte do `started_at`); a profunda do
+      // feed registra com o relatório, logo abaixo.
+      run: deep ? undefined : Object.assign(runMeta('normal'), { started_at: ph.startedAt, frontier: ph.frontier, frontier_source: ph.frontierSource }),
       scan: { reason: scan.reason || 'unknown', steps: scan.steps || 0, collected: scan.seq.length, gap_unresolved: scan.gapUnresolved || 0 },
     });
     if (deep) {
@@ -3614,7 +3588,7 @@ async function startApp() {
     setPhase('idle');
     if (cfg.bot) {
       // Robô: não abre nada (abrir uma entrada registraria leitura e mexeria na posição). Só informa o resultado.
-      botDone({ ok: true, created: res.created, updated: res.updated, gap: !!res.gap, reason: scan.reason, steps: scan.steps, anchor_found: scan.anchorFound });
+      botDone({ ok: true, created: res.created, updated: res.updated, gap: !!res.gap, reason: scan.reason, steps: scan.steps });
       return;
     }
 

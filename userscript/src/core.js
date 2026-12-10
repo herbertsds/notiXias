@@ -112,13 +112,13 @@ const Core = (function () {
 
   // ---- histórico de execuções (menu ⋯ -> Execuções) ----
   const STOP_REASON = {
-    anchor: 'chegou ao que já estava salvo',
+    anchor: 'chegou ao que já estava salvo', // anchor e backfill: só em execuções antigas do histórico
     backfill: 'primeira carga',
     max_steps: 'parou no limite de rolagem',
     max_collect: 'parou no limite de posts',
     end: 'chegou ao fim do feed',
     gap_unresolved: 'ficou lacuna "Mostrar mais" sem abrir',
-    time_boundary: 'chegou à última verificação profunda',
+    time_boundary: 'chegou à fronteira de tempo',
     max_time: 'parou no limite de tempo',
   };
 

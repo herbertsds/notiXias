@@ -38,7 +38,6 @@ const Api = (function () {
     return {
       state: () => call('GET', '/state'),
       putState: (body) => call('PUT', '/state', { body }),
-      anchor: (depth) => call('GET', '/queue/anchor', { params: { depth } }),
       append: (body) => call('POST', '/queue/append', { body }),
       runs: (limit) => call('GET', '/runs', { params: { limit } }),
       runNow: (body) => call('POST', '/robot/run-now', { body }),
@@ -46,7 +45,7 @@ const Api = (function () {
       putSession: (body) => call('PUT', '/robot/session', { body }),
       runFailed: (body) => call('POST', '/runs', { body }),
       runReport: (body) => call('POST', '/runs/report', { body }),
-      deepFrontier: () => call('GET', '/runs/deep-frontier'),
+      feedFrontier: (mode) => call('GET', '/runs/feed-frontier', { params: { mode } }),
       deepLast: (mode) => call('GET', '/runs/deep-last', { params: { mode } }),
       queue: (params) => call('GET', '/queue', { params }),
       entry: (seq) => call('GET', '/entries/' + seq),

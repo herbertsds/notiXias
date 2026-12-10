@@ -43,7 +43,7 @@ def test_motivo_da_parada_fica_na_lacuna_e_no_lote(client):
 def test_lacuna_nao_resolvida_vira_motivo_proprio(client):
     append(client, [item(2), item(1)])
     _post(client, [item(5), item(4)], anchor_found=False,
-          scan={"reason": "anchor", "steps": 10, "collected": 4, "gap_unresolved": 2})
+          scan={"reason": "time_boundary", "steps": 10, "collected": 4, "gap_unresolved": 2})
     assert _gap(client)["reason"] == "gap_unresolved"
 
 

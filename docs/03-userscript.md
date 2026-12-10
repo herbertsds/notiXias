@@ -30,12 +30,12 @@ Arquivo único (inicialmente): `userscript/notixias.user.js`. Roda em `https://x
 | `apiKey` | — | Chave da API. Pedida na primeira execução; **nunca** escrita no arquivo. |
 | `feedUrl` | `https://x.com/home` | Feed. Para uma Lista: `https://x.com/i/lists/<ID>`. |
 | `feedTabIndex` | `1` | Aba (0-based) a selecionar em `/home`. `1` = "Seguindo". `null` para listas. |
-| `initialBackfill` | `40` | Posts a capturar na primeira busca, quando a fila está vazia. |
-| `maxSteps` | `150` | Máximo de passos de rolagem por busca. |
-| `maxCollect` | `400` | Máximo de aparições por busca. |
+| `maxSteps` | sem limite | Passos de rolagem por busca (o que limita são `maxCollect` e `maxMs`). |
+| `maxCollect` | `800` (normal) / `900` (profunda) | Máximo de aparições por busca. |
+| `maxMs` | 20 min (normal) / 45 min (profunda) | Tempo máximo da busca. |
+| `olderRun` | `20` | Originais consecutivos anteriores à fronteira que encerram a busca. |
 | `stepDelayMs` | `[900, 1700]` | Pausa aleatória entre passos. |
 | `stepSize` | `0.7 × altura da janela` | Distância de cada rolagem. |
-| `anchorDepth` | `10` | Quantas entradas finais da fila fornecem âncoras. |
 | `prefetch` | desligado | Reservado (cartão próprio / imagens), fora do escopo inicial. |
 
 Trocar o feed deve ser um menu simples ("Trocar feed…") que grava `feedUrl`/`feedTabIndex`. Selecionar a aba "Seguindo" por **posição** (não por texto) evita depender do idioma.
@@ -93,16 +93,17 @@ Ao falhar: interrompe a fase de busca, gera o **esqueleto** do primeiro `article
 ## `scanner`: busca de novas
 
 ```
-entrada: chaves âncora (últimas N entradas)
-saída:   sequência de aparições (do mais novo ao mais antigo), anchorFound
+entrada: fronteira de tempo (olderThanMs) e limites
+saída:   sequência de aparições (do mais novo ao mais antigo), boundaryReached, reason
 ```
+
+(Desde 2026-12-10 a busca **normal** e a **profunda** usam o mesmo motor, de tempo; só muda a fronteira. Não há mais âncoras.)
 
 1. Rola ao topo; espera ~800 ms.
 2. Em cada passo, lê os posts visíveis em ordem de DOM; para cada um:
-   - se já visto neste scan, ignora;
-   - se a `appearance_key` está nas âncoras → `anchorFound = true`, para;
-   - senão, adiciona à sequência.
-3. Condições de parada: **`knownRun` (5) itens conhecidos consecutivos _e_ `minKnown` (25) conhecidos no total** (ou todas as âncoras, se forem menos); a varredura profunda (menu) usa `minKnown` 100; (fila vazia e `initialBackfill` atingido); `maxCollect`; fim do feed (altura estável por 3 passos); `maxSteps`.
+   - se já visto neste scan, ignora; anúncio (`promoted`) é descartado;
+   - senão, adiciona à sequência e confere a fronteira (`olderRun`, abaixo).
+3. Condições de parada: **20 originais consecutivos anteriores à fronteira** (`time_boundary`; `boundaryReached = true` ⇒ o envio vai com `anchor_found = true`, sem lacuna); `maxCollect`; `maxMs`; fim do feed (altura estável por 3 passos); cancelamento. Qualquer parada sem fronteira envia `anchor_found = false` e a API marca `gap_before` na primeira entrada nova (quando a fila já tinha entradas).
 4. Rola `stepSize` e espera um tempo aleatório em `stepDelayMs`.
 5. Mostra progresso na tela própria; botão "Cancelar".
 
@@ -231,10 +232,8 @@ O X escolhe o layout mobile pela **largura da janela**; um userscript não conse
 
 ## Busca: por que não para no primeiro item conhecido (0.3.0)
 
-O X **reagrupa conversas**: quando um post antigo ganha respostas, ele sobe no feed junto delas, ficando *acima* de posts novos. Parar no primeiro item conhecido fazia a busca perder tudo que ficava abaixo dele (6 posts reais foram perdidos assim em 2026-10-04). Agora:
+O X **reagrupa conversas**: quando um post antigo ganha respostas, ele sobe no feed junto delas, ficando *acima* de posts novos. Parar no primeiro item conhecido fazia a busca perder tudo que ficava abaixo dele (6 posts reais foram perdidos assim em 2026-10-04). Primeiro a busca passou a exigir vários conhecidos seguidos; **desde 2026-12-10 não há âncoras**: a normal também para por tempo (seção "0.9.0", abaixo), que tem o mesmo cuidado (20 originais seguidos anteriores à fronteira).
 
-- a busca só termina após `knownRun` conhecidos seguidos **e** `minKnown` conhecidos no total (cobre conversas que sobem abaixo de uma sequência longa de conhecidos);
-- as âncoras são as últimas **100** entradas; o scanner devolve também os itens conhecidos (contexto para reconhecer conversas);
 - se o X demora a desenhar, o scanner espera alguns instantes antes de rolar mais (não pula posts);
 - menu "Buscar novas (varredura profunda)" para recuperar lacunas antigas.
 
@@ -348,13 +347,19 @@ No app Userscripts, `GM_getValue`/`GM_setValue` devolvem Promise (no Tampermonke
 ## 0.9.0: nova política da busca profunda
 
 **Feed.** Em vez de parar por âncora e por 400 passos, a profunda agora para por **tempo**:
-- Fronteira (atualizada em 2026-12-10): vem da API, `GET /runs/deep-frontier` = **meia-noite (America/Sao_Paulo) do dia em que você viu pela última vez a entrada em que parou** (visualização da entrada do cursor; senão a visualização mais recente; sem nenhuma, agora − 24 h). O userscript registra a fronteira e a origem no console (`[notixias] busca profunda: fronteira=… source=…`) e as manda no `POST /runs/report`.
-- Só roda na aba **Seguindo**: antes de varrer confere a aba selecionada (`aria-selected`); se o texto não for `seguindo|following`, aborta com o motivo `wrong_tab`.
+- Fronteira (atualizada em 2026-12-10): vem da API, `GET /runs/feed-frontier?mode=deep` = **meia-noite (America/Sao_Paulo) do dia em que você viu pela última vez a entrada em que parou** (visualização da entrada do cursor; senão a visualização mais recente; sem nenhuma, agora − 24 h). O userscript registra a fronteira e a origem no console (`[notixias] busca profunda: fronteira=… source=…`) e as manda no `POST /runs/report`.
+- Só roda na aba **Seguindo** (a normal também): antes de varrer confere a aba selecionada (`aria-selected`); se o texto não for `seguindo|following`, aborta com o motivo `wrong_tab`.
 - Para quando acha **20 posts originais CONSECUTIVOS** (opção `olderRun`) com horário do ID anterior à fronteira. Repost, fixado e **promovido** (anúncio) são ignorados: não contam e não quebram a sequência; um original dentro da janela zera a contagem. Motivo de parada: `time_boundary`. (Substitui a janela deslizante de 30 posts/85%.)
-- **Promovidos** são reconhecidos por rótulo de texto/aria-label ("Promovido", "Promoted", "Ad", "Anúncio", "Patrocinado") ou pelo `data-testid="placementTracking"` (`Xdom.parseArticle` marca `promoted: true`); na profunda não são coletados. A busca normal não muda.
-- A cada rolagem a profunda escreve no console `[notixias] deep step N: vistos=… novos_no_lote=… originais_antes_da_fronteira_na_sequencia=… ignorados=… promovidos=… parse_falhos_na_tela=…` (parse falho = `<article>` sem link de post reconhecível que não é anúncio).
+- **Promovidos** são reconhecidos por rótulo de texto/aria-label ("Promovido", "Promoted", "Ad", "Anúncio", "Patrocinado") ou pelo `data-testid="placementTracking"` (`Xdom.parseArticle` marca `promoted: true`); não são coletados (nem na normal, desde 2026-12-10).
+- A cada rolagem a busca escreve no console `[notixias] feed step (normal|deep) N: vistos=… novos_no_lote=… originais_antes_da_fronteira_na_sequencia=… ignorados=… promovidos=… parse_falhos_na_tela=…` (parse falho = `<article>` sem link de post reconhecível que não é anúncio).
 - **Sem limite de passos.** Outras paradas: fim do feed, 900 posts (a API aceita 1000 por envio) ou 45 min.
-- Itens já conhecidos **não** encerram mais a busca. A âncora passou de 100 para **50** entradas (só contexto/contagem).
+- Itens já conhecidos **não** encerram a busca; o userscript não busca mais âncoras (`GET /queue/anchor` foi removida).
+
+**Busca normal (2026-12-10).** Mesmo motor da profunda (`olderRun` 20, `dropPromoted`, `wrong_tab`, log por passo), com outra fronteira e outros limites:
+- Fronteira: `GET /runs/feed-frontier?mode=normal` = **início (`started_at`) da última execução do feed (normal ou profunda) que terminou bem e gravou posts (`created > 0`), menos 30 min** (`source = last_run`); sem nenhuma, agora − 24 h (`fallback_24h`). Se a chamada falhar, o script usa agora − 24 h. Console: `[notixias] busca normal: fronteira=… source=…`.
+- Limites: 800 posts ou 20 min; sem limite de passos.
+- Registro: o `POST /queue/append` leva `run: { source, mode: "normal", started_at, frontier, frontier_source }`. `started_at` é o instante em que o script começou a busca (antes de pedir a fronteira): é dele que parte a próxima fronteira. A profunda grava o mesmo `started_at` em `POST /runs/report`.
+- `anchor_found` = chegou à fronteira (`time_boundary`) sem lacuna "Mostrar mais" aberta; senão `false`, e a API marca `gap_before` (regras de ordem e lacuna inalteradas).
 
 **Perfis.** Depois do feed, a profunda abre o perfil de **cada conta que você segue** (lista da API), a aba **Posts** e a aba **Respostas** (`/usuario` e `/usuario/with_replies`), uma página por vez:
 - Só entram posts **da própria conta**, feitos **depois** da fronteira (o post respondido que aparece acima de uma resposta, reposts e o fixado ficam de fora; o horário de um repost não está no ID).

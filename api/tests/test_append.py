@@ -209,25 +209,6 @@ def test_idempotencia_por_batch_id(client):
     assert len(queue(client)) == 3
 
 
-def test_ancoras_das_ultimas_entradas(client):
-    append(client, [item(3), item(2, "conta_b", reposter="ana"), item(1)])
-    a = client.get("/api/v1/queue/anchor", params={"depth": 2}).json()
-    assert a["last_seq"] == 3
-    assert set(a["keys"]) == {"3|", "2|ana"}
-    vazio = client.get("/api/v1/queue/anchor").json()
-    assert len(vazio["keys"]) == 3
-
-
-def test_ancora_com_fila_vazia(client):
-    assert client.get("/api/v1/queue/anchor").json() == {"keys": [], "last_seq": None}
-
-
-def test_ancora_inclui_todas_as_chaves_de_entrada_com_merge(client):
-    append(client, [item(10, "b", reposter="ana"), item(10, "b", reposter="beto")])
-    a = client.get("/api/v1/queue/anchor").json()
-    assert set(a["keys"]) == {"10|ana", "10|beto"}
-
-
 def test_url_canonica_e_autor(client):
     append(client, [item(77, "Conta_X")])
     e = queue(client)[0]

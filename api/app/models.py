@@ -23,7 +23,7 @@ class AppearanceIn(BaseModel):
 class ScanIn(BaseModel):
     """Como a busca terminou (diagnóstico): por que parou e quanto rolou."""
 
-    reason: str = Field(max_length=30, pattern=r"^[\w\-]+$")  # anchor | max_steps | max_collect | end | backfill | gap_unresolved
+    reason: str = Field(max_length=30, pattern=r"^[\w\-]+$")  # time_boundary | max_steps | max_collect | max_time | end | cancelled | gap_unresolved
     steps: int = Field(default=0, ge=0, le=100_000)
     collected: int = Field(default=0, ge=0, le=100_000)
     gap_unresolved: int = Field(default=0, ge=0, le=100_000)  # lacunas "Mostrar mais" que ficaram sem abrir
@@ -35,6 +35,9 @@ class RunIn(BaseModel):
     source: Literal["manual", "robot"]
     mode: Literal["normal", "deep", "profiles", "following"] = "normal"  # deep = busca profunda do FEED; profiles = verificação dos perfis
     trigger: str | None = Field(default=None, max_length=200)  # por que o robô rodou fora de hora (ex.: pedido por leitura)
+    started_at: datetime | None = None  # início real da busca (a fronteira da próxima busca normal parte dele)
+    frontier: datetime | None = None  # fronteira de tempo usada pela busca do feed (GET /runs/feed-frontier)
+    frontier_source: str | None = Field(default=None, max_length=30, pattern=r"^[\w\-]+$")  # cursor_view | latest_view | last_run | fallback_24h
 
 
 class RunReportIn(RunIn):
@@ -50,8 +53,6 @@ class RunReportIn(RunIn):
     profiles_done: int = Field(default=0, ge=0, le=100_000)
     profiles_skipped: int = Field(default=0, ge=0, le=100_000)
     profile_created: int = Field(default=0, ge=0, le=1_000_000)
-    frontier: datetime | None = None  # fronteira de tempo usada pela busca profunda do feed (GET /runs/deep-frontier)
-    frontier_source: str | None = Field(default=None, max_length=30, pattern=r"^[\w\-]+$")  # cursor_view | latest_view | fallback_24h
 
 
 class RunFailIn(RunIn):

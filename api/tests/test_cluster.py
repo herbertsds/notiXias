@@ -169,12 +169,6 @@ def test_item_sem_cluster_continua_como_antes(client):
     assert tweet_ids(queue(client)) == ["1", "2", "3"]
 
 
-def test_ancora_com_profundidade_maior(client):
-    append(client, [item(i) for i in range(150, 0, -1)])
-    assert len(client.get("/api/v1/queue/anchor", params={"depth": 120}).json()["keys"]) == 120
-    assert client.get("/api/v1/queue/anchor", params={"depth": 201}).status_code == 422
-
-
 def test_cenario_real_703_reagrupado_com_respostas_e_posts_que_estavam_ausentes(client):
     """Reproduz o Seguindo de 2026-10-04: o tweet 703 já estava na fila (lido); depois ganhou respostas e subiu no
     feed junto delas, ficando ACIMA de posts novos. Antes, a busca parava no 703 e perdia os posts abaixo dele."""

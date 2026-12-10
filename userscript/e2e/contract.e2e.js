@@ -33,11 +33,17 @@ const feedItem = (id, author, reposter) => ({ id: String(id), author, reposter: 
   const dest = (await api.queue({ after: 0, limit: 10 })).items.find((e) => e.tweet_id === '50');
   const cov = await api.cover({ covered_by: dest.seq, tweet_ids: ['30', '50', '999'] });
   assert.equal(cov.covered, 1);
-  // âncora e 2ª busca: reencontra a âncora, repost de lido vira nova entrada
-  const anc = await api.anchor(10);
-  assert.ok(anc.keys.includes('50|') && anc.keys.includes('40|ana'));
-  r = await api.append({ items: [feedItem(60, 'd'), feedItem(20, 'c', 'zeca')].map(Core.toApiItem), anchor_found: true, batch_id: Core.newBatchId() });
+  // fronteira da busca normal e 2ª busca (registra o run com o início real): repost de lido vira nova entrada
+  const startedAt = new Date().toISOString();
+  let fr = await api.feedFrontier('normal');
+  assert.equal(fr.source, 'fallback_24h');
+  assert.match((await api.feedFrontier('deep')).source, /^(cursor_view|latest_view)$/);   // há visualizações
+  r = await api.append({ items: [feedItem(60, 'd'), feedItem(20, 'c', 'zeca')].map(Core.toApiItem), anchor_found: true, batch_id: Core.newBatchId(),
+    run: { source: 'manual', mode: 'normal', started_at: startedAt, frontier: fr.frontier, frontier_source: fr.source } });
   assert.equal(r.created, 2); assert.equal(r.gap, false);
+  fr = await api.feedFrontier('normal');                            // a próxima busca parte do início desta, menos 30 min
+  assert.equal(fr.source, 'last_run');
+  assert.equal(new Date(startedAt).getTime() - new Date(fr.frontier).getTime(), 30 * 60 * 1000);
   const repost = (await api.queue({ after: 0, limit: 10 })).items.find((e) => e.tweet_id === '20' && e.reposters.length);
   const det = await api.entry(repost.seq);
   assert.equal(det.view_count, 1);                                // "Visto em" do repost (visto há > 2h: volta à fila)

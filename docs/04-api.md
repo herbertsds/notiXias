@@ -71,25 +71,21 @@ A lista exata de quem você segue; é ela que diz quem conta como "seguido" no h
 - `PUT` `{ accounts: [{handle, name?}] }` → **substitui** a lista pela lida na página de Seguindo e grava `last_full_at`.
 - `POST /add` `{ handle, name? }` e `POST /remove` `{ handle }` → atualização ao vivo, idempotentes (um `add` repetido sem nome não apaga o nome).
 
-### `GET /api/v1/queue/anchor?depth=10`
-
-Chaves de aparição das últimas `depth` entradas (por `seq` decrescente, incluindo cobertas).
-
-```json
-{ "keys": ["1840000000000000001|", "1840000000000000002|fulano"], "last_seq": 118 }
-```
-
 ### `GET /api/v1/runs?limit=100` e `POST /api/v1/runs`
 
-Histórico de execuções, da mais recente para a mais antiga: `{ items: [{ at, source: "manual"|"robot", mode: "normal"|"deep", ok, created, updated, gap, anchor_found, reason, steps, collected, error }] }`. Execuções bem-sucedidas entram sozinhas quando o `POST /queue/append` traz `run: { source, mode }`; falhas são registradas com `POST /runs` `{ source, mode, error }`. Retenção de 90 dias.
+Histórico de execuções, da mais recente para a mais antiga: `{ items: [{ at, started_at?, source: "manual"|"robot", mode: "normal"|"deep", ok, created, updated, gap, anchor_found, reason, steps, collected, frontier?, frontier_source?, error }] }`. Execuções bem-sucedidas entram sozinhas quando o `POST /queue/append` traz `run: { source, mode, started_at?, frontier?, frontier_source? }` (a busca normal envia `started_at`: é dele que sai a próxima fronteira); falhas são registradas com `POST /runs` `{ source, mode, error }`. Retenção de 90 dias.
 
 `GET /runs` também devolve `next`: `{ at, mode, state: "scheduled"|"paused"|"waiting_session", updated_at }` ou `null`, informado pelo robô em `PUT /api/v1/robot/next` `{ at, mode, state }`.
 
-### `GET /api/v1/runs/deep-frontier`, `GET /api/v1/runs/deep-last` e `POST /api/v1/runs/report`
+### `GET /api/v1/runs/feed-frontier?mode=deep|normal`, `GET /api/v1/runs/deep-last` e `POST /api/v1/runs/report`
 
-`deep-frontier` → `{ frontier, source, viewed_at, cursor_seq }`: a fronteira de tempo da busca profunda **do feed** (ISO em UTC). Origem, nesta ordem: `cursor_view` (visualização da entrada de `state.cursor_seq`), `latest_view` (a visualização mais recente) ou `fallback_24h` (agora − 24 h, sem truncar; `viewed_at` = `null`). Nos dois primeiros casos o `viewed_at` é convertido para America/Sao_Paulo e truncado para 00:00 daquele dia local (visto em 08/12 15:00 SP → `08/12 03:00Z`; 08/12 01:30Z ainda é o dia 07 em SP).
+`feed-frontier` devolve a fronteira de tempo da busca **do feed** (ISO em UTC); `mode` é obrigatório. (Substitui `/runs/deep-frontier` e `/queue/anchor`, removidas em 2026-12-10.)
 
-`deep-last?mode=profiles` → `{ started_at }`: o começo da última execução **concluída** do tipo (`null` se nunca houve): fronteira da verificação de perfis (o feed não usa mais). `POST /runs/report` `{ source, mode, started_at, created, updated, gap, reason, steps, collected, profiles_done, profiles_skipped, profile_created, frontier?, frontier_source? }` fecha uma execução profunda composta (feed + perfis) e a registra no histórico; `frontier`/`frontier_source` (opcionais) guardam a fronteira usada pela profunda do feed.
+`mode=normal` → `{ frontier, source, run }`: `frontier` = `started_at` da **última execução do feed** (`mode` `normal` ou `deep`; perfis e contas seguidas não entram) com `ok = true` e `created > 0`, **menos 30 min**; `source = "last_run"` e `run = { mode, started_at, created }`. A referência de cada execução é o `started_at`; as antigas, sem ele, usam `at` (fim do envio; a margem de 30 min cobre a duração). Vence a mais recente pela referência. Sem nenhuma: `source = "fallback_24h"`, `frontier` = agora − 24 h, `run = null`.
+
+`mode=deep` → `{ frontier, source, viewed_at, cursor_seq }`: a fronteira de tempo da busca profunda. Origem, nesta ordem: `cursor_view` (visualização da entrada de `state.cursor_seq`), `latest_view` (a visualização mais recente) ou `fallback_24h` (agora − 24 h, sem truncar; `viewed_at` = `null`). Nos dois primeiros casos o `viewed_at` é convertido para America/Sao_Paulo e truncado para 00:00 daquele dia local (visto em 08/12 15:00 SP → `08/12 03:00Z`; 08/12 01:30Z ainda é o dia 07 em SP).
+
+`deep-last?mode=profiles` → `{ started_at }`: o começo da última execução **concluída** do tipo (`null` se nunca houve): fronteira da verificação de perfis (o feed não usa mais). `POST /runs/report` `{ source, mode, started_at, created, updated, gap, reason, steps, collected, profiles_done, profiles_skipped, profile_created, frontier?, frontier_source? }` fecha uma execução profunda composta (feed + perfis) e a registra no histórico; `frontier`/`frontier_source` (opcionais) guardam a fronteira usada pela busca do feed.
 
 ### Ritmo do robô e pedidos de busca (por não lidas)
 
@@ -101,7 +97,7 @@ Histórico de execuções, da mais recente para a mais antiga: `{ items: [{ at, 
 - **`ROBOT_AUTO=0`** (variável de ambiente da API): modo somente manual. A API não cria pedidos automáticos pelos limiares de não lidas nem antecipa o horário do robô; `POST /robot/run-now` segue valendo (inclusive o upgrade normal → deep).
 - `GET /robot/request` e `POST /robot/request/ack` → pedido de busca imediata (`{ pending, reason, threshold, unread, requested_at }`); o `ack` devolve o motivo e limpa.
 - Depois de `PUT /state`, `POST /queue/append`, `/entries/cover`, `/entries/settle` e `/entries/uncover` a API confere a contagem de não lidas contra a última guardada (`meta.unread_watch`). Se **diminuiu**: atravessar 30, 15 ou 6 cria o pedido (e uma linha `kind: "request"` no histórico); mudar para uma faixa menor com o próximo horário mais longe que o máximo da nova faixa sorteia um horário novo (linha `kind: "reschedule"`).
-- `GET /runs/deep-last?mode=deep|profiles` → início da última execução concluída de cada tipo (o feed usa `/runs/deep-frontier`). `mode` das execuções: `normal` | `deep` (feed) | `profiles`; `trigger` opcional guarda o motivo de uma execução pedida.
+- `GET /runs/deep-last?mode=deep|profiles` → início da última execução concluída de cada tipo (o feed usa `/runs/feed-frontier`). `mode` das execuções: `normal` | `deep` (feed) | `profiles`; `trigger` opcional guarda o motivo de uma execução pedida.
 
 ### `GET /api/v1/queue/gap?depth=25&max_age_days=3`
 
@@ -121,7 +117,7 @@ Recebe um lote de aparições em **ordem do feed** (mais nova primeiro), exatame
   ],
   "anchor_found": true,
   "batch_id": "b-2026-10-04T12:00:00Z-ab12",
-  "scan": { "reason": "anchor", "steps": 42, "collected": 87, "gap_unresolved": 0 }
+  "scan": { "reason": "time_boundary", "steps": 42, "collected": 87, "gap_unresolved": 0 }
 }
 ```
 

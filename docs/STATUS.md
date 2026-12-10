@@ -44,7 +44,7 @@ docker compose --profile test run --rm userscript-test sh -c "node build.js"
 ### API (`api/`)
 - FastAPI + pymongo, Docker (Python 3.12, usuário não-root, imagens ARM/x86).
 - Autenticação por chave (hash SHA-256, comparação em tempo constante, 401 idêntico para qualquer falha).
-- Rotas de `docs/04-api.md`: `state`, `queue`, `queue/anchor`, `queue/append`, `entries`, `entries/cover`, `entries/uncover`, `views`, `health/skeleton`, `export`, `/healthz`.
+- Rotas de `docs/04-api.md`: `state`, `queue`, `queue/append`, `runs/feed-frontier`, `entries`, `entries/cover`, `entries/uncover`, `views`, `health/skeleton`, `export`, `/healthz`.
 - Regras: ordem por `seq`, dedupe por chave de aparição, merge de reposts não lidos, repost de lido = nova entrada, `gap_before`, idempotência por `batch_id`, visualização única por entrada, cobertura restrita a não lidas do mesmo autor, remoção só lógica.
 - `/docs` e `/openapi.json` desligados com `ENV=prod`.
 

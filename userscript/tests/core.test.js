@@ -275,7 +275,7 @@ test('snowflakeMs e formatRun da profunda (perfis verificados)', () => {
   const at = new Date(2026, 9, 6, 13, 5).toISOString();
   const r = Core.formatRun({ at, source: 'robot', mode: 'deep', ok: true, created: 9, updated: 0, gap: false, reason: 'time_boundary', steps: 80, profiles_done: 55, profiles_skipped: 2, profile_created: 4 });
   assert.equal(r.main, '06/10/2026 13:05 · Automática · Profunda (feed)');
-  assert.match(r.sub, /9 novos · 55 perfis verificados \(4 novos neles\), 2 sem leitura · chegou à última verificação profunda \(80 passos\)/);
+  assert.match(r.sub, /9 novos · 55 perfis verificados \(4 novos neles\), 2 sem leitura · chegou à fronteira de tempo \(80 passos\)/);
 });
 
 test('formatRun: verificação de perfis, motivo de uma busca pedida, pedidos e antecipações no histórico', () => {

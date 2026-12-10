@@ -27,7 +27,7 @@ Modo robô (`cfg.bot` no script): **não abre nem lê entradas** e portanto não
 
 **Madrugada** — a primeira execução que cairia entre **01:00 e 05:10** roda (é a **única** da madrugada); depois disso nada até **05:10**.
 
-**Busca profunda do feed** — a primeira busca a partir das **05:10** e a primeira a partir das **12:30** (todo dia). Lê o Seguindo até a fronteira de tempo: meia-noite (São Paulo) do dia da última visualização do dono (`GET /runs/deep-frontier`; sem visualizações, 24 h atrás), e para após 20 posts originais seguidos anteriores a ela. **Não entra mais nos perfis.**
+**Busca profunda do feed** — a primeira busca a partir das **05:10** e a primeira a partir das **12:30** (todo dia). Lê o Seguindo até a fronteira de tempo: meia-noite (São Paulo) do dia da última visualização do dono (`GET /runs/feed-frontier?mode=deep`; sem visualizações, 24 h atrás), e para após 20 posts originais seguidos anteriores a ela. **Não entra mais nos perfis.**
 
 **Verificação dos perfis** — **uma por dia**, num horário sorteado entre **03:00 e 03:30** (um sorteio por dia, guardado). Roda dentro da parada da madrugada e **não conta** como a busca única dela. Abre o perfil de cada conta seguida (aba Posts e aba Respostas). Se o robô estiver parado nessa janela, a verificação **não é recuperada fora de hora**: fica para o dia seguinte.
 
@@ -82,12 +82,13 @@ Os cookies do X rotacionam; o robô regrava `x_state.json` a cada execução bem
 
 ## Decisões da profunda (2026-10-07, revisar)
 
-1. (2026-10-07) Parava com **3 posts comuns seguidos** antes da última profunda. **Substituído em 2026-12-10**: fronteira = início do dia (São Paulo) da última visualização do dono, e parada com **20 originais consecutivos** antes dela (repost, fixado e promovido ignorados; ver `docs/03-userscript.md`). A profunda só roda na aba Seguindo (`wrong_tab` aborta); o console do robô traz `[notixias] busca profunda: fronteira=… source=…` e uma linha `[notixias] deep step` por rolagem.
+1. (2026-10-07) Parava com **3 posts comuns seguidos** antes da última profunda. **Substituído em 2026-12-10**: fronteira = início do dia (São Paulo) da última visualização do dono, e parada com **20 originais consecutivos** antes dela (repost, fixado e promovido ignorados; ver `docs/03-userscript.md`). A profunda só roda na aba Seguindo (`wrong_tab` aborta); o console do robô traz `[notixias] busca profunda: fronteira=… source=…` e uma linha `[notixias] feed step deep` por rolagem.
 2. "Não vai incluir post depois da última verificação… para quando achar 5 anteriores": li como **não incluir post ANTERIOR à última verificação** (a frase dizia "depois"; o resto só faz sentido assim).
 3. Nos perfis, **reposts e o post fixado não entram nem contam**; o post respondido (de outra conta) também não.
-4. (Obsoleto desde 2026-12-10: a fronteira do feed vem de `/runs/deep-frontier`; a de perfis continua `max(última, 24 h)`.) Janela máxima de **24 h** mesmo que a última profunda seja mais antiga.
+4. (Obsoleto desde 2026-12-10: a fronteira do feed vem de `/runs/feed-frontier`; a de perfis continua `max(última, 24 h)`.) Janela máxima de **24 h** mesmo que a última profunda seja mais antiga.
 5. Limite de passos removido; ficam o fim do feed, 900 posts e 45 min no feed (e 150 passos por aba de perfil).
-6. Âncora **50** só serve de contexto; não encerra a profunda.
+6. (2026-12-10) Sem âncoras: nem a profunda nem a normal as usam mais.
+7. **Busca normal** (2026-12-10): mesmo motor da profunda (aba Seguindo obrigatória, 20 originais seguidos antes da fronteira, anúncios descartados). Fronteira = início da última busca do feed (normal ou profunda) que gravou posts − 30 min (`GET /runs/feed-frontier?mode=normal`; sem nenhuma, 24 h). Limites: 800 posts ou 20 min. Console: `[notixias] busca normal: fronteira=… source=…` e `[notixias] feed step normal`.
 
 ## Decisões tomadas sem perguntar (revisar)
 

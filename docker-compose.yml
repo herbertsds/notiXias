@@ -88,7 +88,7 @@ services:
       api:
         condition: service_started
     networks: [notixias_net]
-    command: ["pytest", "-q", "tests/test_schedule.py", "tests/test_runner_e2e.py"]
+    command: ["pytest", "-q", "tests"]
 
 volumes:
   android_gradle_cache:

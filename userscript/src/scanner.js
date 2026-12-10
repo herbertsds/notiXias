@@ -1,23 +1,20 @@
-// scanner: rola o feed e coleta aparições até reencontrar uma âncora. Todo efeito colateral passa por `env`
-// (rolagem, leitura do DOM, tempo), o que permite simular um feed nos testes.
+// scanner: rola o feed e coleta aparições até a fronteira de TEMPO (busca normal e profunda usam o mesmo motor, com
+// fronteiras diferentes). Todo efeito colateral passa por `env` (rolagem, leitura do DOM, tempo), o que permite simular
+// um feed nos testes.
 const Scanner = (function () {
   const DEFAULTS = {
-    initialBackfill: 40,
     maxSteps: 150,
     maxCollect: 400,
     stepDelayMs: [900, 1700],
     stepFraction: 0.7,
     settleMs: 800,
-    knownRun: 5, // itens CONHECIDOS seguidos necessários para encerrar...
-    minKnown: 25, // ...e total mínimo de conhecidos vistos (cobre conversas que sobem no feed abaixo de uma sequência longa de conhecidos)
     settlePolls: 4, // esperas extras (pollMs) por itens novos quando o X ainda não desenhou nada
     pollMs: 500,
     maxExpand: 40, // cliques máximos em "Mostrar mais" (lacunas) por busca
-    // Busca profunda: em vez da âncora, vai até a fronteira de TEMPO (a última verificação profunda).
-    olderThanMs: 0, // horário (ms) da fronteira; 0 = desligado
+    // Fronteira de TEMPO (busca normal: início da última busca - 30 min; profunda: meia-noite do dia da última leitura).
+    olderThanMs: 0, // horário (ms) da fronteira; 0 = desligado (só os limites e o fim do feed encerram a busca)
     olderRun: 0, // para após N posts ORIGINAIS CONSECUTIVOS anteriores à fronteira (0 = desligado). Repost, fixado e promovido são ignorados: não contam nem quebram a sequência
     dropPromoted: false, // true: anúncios (item.promoted) não são coletados nem contam
-    ignoreAnchor: false, // true: itens conhecidos não encerram a busca (só a fronteira, o fim do feed ou os limites)
     maxMs: 0, // limite de tempo total da busca (0 = sem limite)
   };
 
@@ -32,29 +29,23 @@ const Scanner = (function () {
   //        expandTop()? (opcional: clica em "Ver novos posts" antes de começar),
   //        onStep(stats)? (opcional: chamado a cada leitura com { step, seen, batchNew, olderRun, ignored, promoted }) }
   //
-  // Por que NÃO parar no primeiro item conhecido: o X reagrupa conversas (um post antigo com respostas novas
-  // sobe no feed junto delas), então um item conhecido pode aparecer ACIMA de itens novos. A busca só termina
-  // depois de `knownRun` itens conhecidos consecutivos E de ter visto `minKnown` conhecidos no total (ou todas as âncoras).
+  // Por que a fronteira é de TEMPO e exige `olderRun` posts originais consecutivos antes dela: o X reagrupa conversas (um post
+  // antigo com respostas novas sobe no feed junto delas) e não ordena o feed estritamente por horário, então um único post
+  // antigo não prova que acabaram os novos.
   //
-  // Devolve { seq, anchorFound, reason, steps, expanded, gapUnresolved }. `seq` traz todos os itens lidos, do mais novo ao mais antigo,
-  // cada um com `known` (já está na fila); os conhecidos servem de contexto para reconhecer conversas.
-  async function run(env, options, anchorKeys) {
+  // Devolve { seq, boundaryReached, reason, steps, expanded, gapUnresolved, olderRun, ignored, promoted }. `seq` traz todos os
+  // itens lidos, do mais novo ao mais antigo. `boundaryReached` = parou pela fronteira (sem lacuna); `reason` = time_boundary |
+  // cancelled | max_collect | max_steps | max_time | end.
+  async function run(env, options) {
     const o = Object.assign({}, DEFAULTS, options || {});
     const t0 = Date.now();
     let olderRun = 0; // posts originais consecutivos antes da fronteira (sequência atual)
     let ignored = 0; // repost / fixado (ou sem horário legível): não contam para a fronteira
     let promoted = 0; // anúncios descartados
     let boundaryReached = false;
-    const known = new Set(anchorKeys || []);
-    const need = Math.max(1, Math.min(o.knownRun, known.size || 1));
-    const needTotal = Math.min(o.minKnown, known.size);
     const seen = new Set();
     const byKey = new Map();
     const seq = [];
-    let fresh = 0; // itens novos (desconhecidos)
-    let consecutive = 0;
-    let knownTotal = 0;
-    let anchorFound = false;
     let stagnant = 0;
     let steps = 0;
     let reason = '';
@@ -78,18 +69,9 @@ const Scanner = (function () {
         seen.add(it.key);
         if (o.dropPromoted && it.promoted) { promoted++; continue; }
         batchNew++;
-        const isKnown = known.has(it.key);
-        const obj = Object.assign({}, it, { known: isKnown });
-        byKey.set(it.key, obj);
-        seq.splice(prev ? seq.indexOf(prev) + 1 : seq.length, 0, obj);
-        prev = obj;
-        if (isKnown) {
-          consecutive++;
-          knownTotal++;
-        } else {
-          consecutive = 0;
-          fresh++;
-        }
+        byKey.set(it.key, it);
+        seq.splice(prev ? seq.indexOf(prev) + 1 : seq.length, 0, it);
+        prev = it;
         if (o.olderThanMs) {
           const created = it.reposter || it.pinned ? null : snowflakeMs(it.id);
           if (created === null) {
@@ -98,24 +80,19 @@ const Scanner = (function () {
             olderRun++;
             if (o.olderRun && olderRun >= o.olderRun) {
               boundaryReached = true;
-              anchorFound = true;
               break;
             }
           } else {
             olderRun = 0; // um original dentro da janela zera a sequência
           }
         }
-        if (!o.ignoreAnchor && known.size && consecutive >= need && knownTotal >= needTotal) {
-          anchorFound = true;
-          break;
-        }
       }
-      env.onProgress(fresh, steps);
+      env.onProgress(seq.length, steps);
       if (env.onStep) env.onStep({ step: steps, seen: seen.size, batchNew, olderRun, ignored, promoted });
 
       // Lacuna "Mostrar mais" na tela: abre e relê o mesmo trecho antes de rolar (nada é pulado). Passando do limite
       // de cliques, só conta: fica registrado que pode haver posts escondidos.
-      if (!anchorFound && env.expand) {
+      if (!boundaryReached && env.expand) {
         const ex = env.expand(expanded < o.maxExpand); // { found, clicked }
         if (ex.clicked) {
           expanded++;
@@ -125,9 +102,8 @@ const Scanner = (function () {
         gapUnresolved += ex.found;
       }
 
-      if (anchorFound) { reason = boundaryReached ? 'time_boundary' : 'anchor'; break; }
+      if (boundaryReached) { reason = 'time_boundary'; break; }
       if (env.isCancelled()) { reason = 'cancelled'; break; }
-      if (!o.olderThanMs && known.size === 0 && fresh >= o.initialBackfill) { reason = 'backfill'; break; }
       if (seq.length >= o.maxCollect) { reason = 'max_collect'; break; }
       if (steps >= o.maxSteps) { reason = 'max_steps'; break; }
       if (o.maxMs && Date.now() - t0 > o.maxMs) { reason = 'max_time'; break; }
@@ -148,7 +124,7 @@ const Scanner = (function () {
         stagnant = 0;
       }
     }
-    return { seq, anchorFound, reason, steps, expanded, gapUnresolved, olderRun, ignored, promoted };
+    return { seq, boundaryReached, reason, steps, expanded, gapUnresolved, olderRun, ignored, promoted };
   }
 
   return { run, DEFAULTS };

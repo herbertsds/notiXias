@@ -8,7 +8,7 @@ Regras (decididas pelo dono):
 
 Leitura adotada da segunda regra: a execução "depois de 1h" é a primeira que cairia entre 01:00 e 05:10 pelo
 sorteio normal; ela roda no horário sorteado e, a partir daí, o próximo horário é 05:10. Fuso: America/Sao_Paulo.
-A busca profunda DO FEED é a primeira a partir das 05:10 ou a primeira a partir das 12:30 (`is_deep`).
+A busca profunda DO FEED é só a primeira a partir das 05:10, uma por dia (`is_deep`).
 A verificação dos PERFIS (profunda dos perfis) é diária, num horário sorteado entre 03:00 e 03:30 (`next_profiles`); roda dentro
 da parada da madrugada sem contar como a "única" busca dela.
 """
@@ -21,7 +21,6 @@ MIN_MINUTES = 10
 MAX_MINUTES = 25
 NIGHT_START = time(1, 0)
 NIGHT_END = time(5, 10)
-MIDDAY_DEEP = time(12, 30)  # primeira busca a partir desta hora também é profunda
 
 
 def in_night(t: datetime) -> bool:
@@ -58,21 +57,14 @@ def next_run(
     return candidate
 
 
-DEEP_FROM = (NIGHT_END, MIDDAY_DEEP)
-
-
 def is_deep(last_run: datetime | None, when: datetime) -> bool:
-    """Profunda = primeira busca a partir de 05:10 (fim da madrugada) ou de 12:30: a anterior foi antes dessa hora
-    e esta é nela ou depois."""
+    """Profunda = primeira busca a partir de 05:10 (fim da madrugada): a anterior foi antes dessa hora e esta é nela ou depois."""
     if last_run is None:
         return False
     when = when.astimezone(TZ)
     last = last_run.astimezone(TZ)
-    for t in DEEP_FROM:
-        boundary = when.replace(hour=t.hour, minute=t.minute, second=0, microsecond=0)
-        if last < boundary <= when:
-            return True
-    return False
+    boundary = when.replace(hour=NIGHT_END.hour, minute=NIGHT_END.minute, second=0, microsecond=0)
+    return last < boundary <= when
 
 
 def plan(

@@ -27,7 +27,7 @@ Modo robô (`cfg.bot` no script): **não abre nem lê entradas** e portanto não
 
 **Madrugada** — a primeira execução que cairia entre **01:00 e 05:10** roda (é a **única** da madrugada); depois disso nada até **05:10**.
 
-**Busca profunda do feed** — a primeira busca a partir das **05:10** e a primeira a partir das **12:30** (todo dia). Lê o Seguindo até a fronteira de tempo: meia-noite (São Paulo) do dia da última visualização do dono (`GET /runs/feed-frontier?mode=deep`; sem visualizações, 24 h atrás), e para após 20 posts originais seguidos anteriores a ela. **Não entra mais nos perfis.**
+**Busca profunda do feed** — só a primeira busca a partir das **05:10** (uma por dia). Lê o Seguindo até a fronteira de tempo: meia-noite (São Paulo) do dia da última visualização do dono (`GET /runs/feed-frontier?mode=deep`; sem visualizações, 24 h atrás), e para após 20 posts originais seguidos anteriores a ela. **Não entra mais nos perfis.**
 
 **Verificação dos perfis** — **uma por dia**, num horário sorteado entre **03:00 e 03:30** (um sorteio por dia, guardado). Roda dentro da parada da madrugada e **não conta** como a busca única dela. Abre o perfil de cada conta seguida (aba Posts e aba Respostas). Se o robô estiver parado nessa janela, a verificação **não é recuperada fora de hora**: fica para o dia seguinte.
 
@@ -38,7 +38,7 @@ Modo robô (`cfg.bot` no script): **não abre nem lê entradas** e portanto não
 Toda vez que você avança (ou cobre/descobre posts, ou chegam novos), a API compara a contagem com a anterior. Só quando ela **diminui**:
 
 1. **Mudou para uma faixa de intervalo menor** (de 100+ para 50-99, ou para menos de 50) e o horário da próxima busca está **mais longe que o máximo da nova faixa**: a API sorteia um novo horário dentro da nova faixa, a partir de agora, e registra "Próxima busca antecipada" no histórico. O robô adota o horário novo em até 15 s (só se ele respeitar a parada da madrugada; a verificação de perfis nunca é antecipada).
-2. **Atravessou 30, 15 ou 6 para baixo** (30→29, 15→14, 6→5): a API **pede ao robô uma busca imediata** e registra "Busca solicitada (leitura)" com o motivo ("restam 29 não lidas (abaixo de 30)"). O robô confere a cada 15 s, roda a busca (normal, ou profunda do feed se for a primeira depois das 05:10/12:30) e guarda o motivo na execução ("Motivo: …"). Intervalo mínimo de 3 min depois de outra execução.
+2. **Atravessou 30, 15 ou 6 para baixo** (30→29, 15→14, 6→5): a API **pede ao robô uma busca imediata** e registra "Busca solicitada (leitura)" com o motivo ("restam 29 não lidas (abaixo de 30)"). O robô confere a cada 15 s, roda a busca (normal, ou profunda do feed se for a primeira depois das 05:10) e guarda o motivo na execução ("Motivo: …"). Intervalo mínimo de 3 min depois de outra execução.
 
 ## Busca profunda do feed e verificação dos perfis
 
@@ -119,7 +119,7 @@ A profunda das 12:50 travou em torno da 13:00 (cerca da conta 27 de 57, página 
 2. A contagem de não lidas é a "depois da posição atual" (`unread_after`), sem as cobertas.
 3. O horário antecipado é sorteado dentro da nova faixa **a partir de agora** (não "o menor entre o atual e o máximo").
 4. A verificação de perfis perdida (robô parado entre 03:00 e 03:30) **não é recuperada**: vai para o dia seguinte.
-5. O pedido de busca por limiar (30/15/6) respeita um intervalo mínimo de 3 minutos depois de outra execução, e vira a profunda do feed se for a primeira depois de 05:10/12:30.
+5. O pedido de busca por limiar (30/15/6) respeita um intervalo mínimo de 3 minutos depois de outra execução, e vira a profunda do feed se for a primeira depois de 05:10.
 6. Os três limiares só disparam ao **diminuir** a contagem (voltar uma mensagem ou chegarem novas não pedem busca); um salto grande que atravessa dois limiares gera um único pedido (o motivo cita o menor).
 7. A verificação de perfis é um horário próprio e **não conta** como "busca única depois de 01:00".
 

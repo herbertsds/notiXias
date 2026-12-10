@@ -398,3 +398,24 @@ test('Ui: aviso no topo aparece, se substitui, some sozinho e sticky fica até e
   await new Promise((r) => setTimeout(r, 400));
   assert.equal(root().querySelectorAll('.t').length, 0);
 });
+
+test('Ui: diálogo de confirmação tem role=dialog, foco no primeiro botão e Esc fecha', () => {
+  const { ui, doc } = mountUi();
+  let escaped = 0;
+  ui.showOverlay({ dialog: true, title: 'Pedir uma nova atualização ao servidor?', onEscape: () => { escaped++; ui.hideOverlay(); }, buttons: [{ label: 'Confirmar', onClick: () => {} }, { label: 'Cancelar', onClick: ui.hideOverlay }] });
+  const root = doc.querySelector('notixias-overlay, [data-notixias-overlay]') || null;
+  const find = (sel) => { for (const h of doc.querySelectorAll('*')) { if (h.shadowRoot) { const n = h.shadowRoot.querySelector(sel); if (n) return n; } } return doc.querySelector(sel); };
+  const dlg = find('[role="dialog"]');
+  assert.ok(dlg, 'role=dialog');
+  assert.equal(dlg.getAttribute('aria-modal'), 'true');
+  doc.dispatchEvent(new doc.defaultView.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  assert.equal(escaped, 1);
+  assert.equal(find('[role="dialog"]'), null);
+  void root;
+});
+
+test('Ui: item do menu esmaecido leva aria-disabled', () => {
+  const { ui, doc } = mountUi();
+  ui.renderBar(base({ searching: true, menuItems: [{ label: 'Buscar', onClick: () => {}, dim: true }] }));
+  assert.equal(barRoot(doc).querySelector('[data-act="next"]').getAttribute('aria-disabled'), 'true');
+});

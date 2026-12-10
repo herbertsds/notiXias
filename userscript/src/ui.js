@@ -153,6 +153,7 @@ const Ui = (function () {
     let spdMenu = null;
     let wrapNode = null;
     let ovNode = null;
+    let ovEscape = null;
     let menuOpen = false;
     let lastModel = null;
     let observer = null;
@@ -214,7 +215,7 @@ const Ui = (function () {
       row.append(cell(centerButton(m), w.center));
       if (w.next) {
         row.append(cell(el(doc, 'button', {
-          class: 'primary' + (m.searching ? ' dim' : ''), 'data-act': 'next', 'aria-label': 'Próxima', disabled: !m.onNext || m.busy,
+          class: 'primary' + (m.searching ? ' dim' : ''), 'data-act': 'next', 'aria-label': 'Próxima', 'aria-disabled': m.searching ? 'true' : 'false', disabled: !m.onNext || m.busy,
           onclick: () => m.onNext && m.onNext(),
         }, m.nextLabel || '▶'), w.next));
       }
@@ -244,7 +245,7 @@ const Ui = (function () {
       if (wrapNode) wrapNode.remove();
       const menu = menuOpen
         ? el(doc, 'div', { class: 'menu', 'data-menu': '1' }, (m.menuItems || []).map((it) =>
-            el(doc, 'button', { class: it.dim ? 'dim' : '', onclick: () => { menuOpen = false; renderBar(lastModel); it.onClick(); } }, it.label)))
+            el(doc, 'button', { class: it.dim ? 'dim' : '', 'aria-disabled': it.dim ? 'true' : 'false', onclick: () => { menuOpen = false; renderBar(lastModel); it.onClick(); } }, it.label)))
         : null;
       const inner = el(doc, 'div', { class: 'inner' }, menu, m.mode === 'nav' ? navRow(m) : readRow(m));
       wrapNode = el(doc, 'div', { class: 'wrap ' + (m.layout || 'full') }, inner);
@@ -293,7 +294,7 @@ const Ui = (function () {
     function showOverlay(o) {
       attach(ov);
       if (ovNode) ovNode.remove();
-      ovNode = el(doc, 'div', { class: 'ov' + (o.error ? ' error' : '') + (o.rows ? ' list' : '') },
+      ovNode = el(doc, 'div', { class: 'ov' + (o.error ? ' error' : '') + (o.rows ? ' list' : ''), role: o.dialog ? 'dialog' : 'status', 'aria-modal': o.dialog ? 'true' : 'false', 'aria-label': o.title || '', tabindex: '-1' },
         el(doc, 'h1', {}, o.title || ''),
         o.detail ? el(doc, 'p', {}, o.detail) : null,
         o.rows
@@ -303,9 +304,18 @@ const Ui = (function () {
           : null,
         el(doc, 'div', { class: 'btns' }, (o.buttons || []).map((b) => el(doc, 'button', { onclick: b.onClick }, b.label))));
       ov.root.append(ovNode);
+      // diálogo de confirmação: foco no primeiro botão e Esc fecha (chama `onEscape`, ou só esconde)
+      if (ovEscape) { doc.removeEventListener('keydown', ovEscape, true); ovEscape = null; }
+      if (o.dialog) {
+        ovEscape = (e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); if (o.onEscape) o.onEscape(); else hideOverlay(); } };
+        doc.addEventListener('keydown', ovEscape, true);
+        const first = ovNode.querySelector('button');
+        if (first && first.focus) first.focus(); else if (ovNode.focus) ovNode.focus();
+      }
     }
 
     function hideOverlay() {
+      if (ovEscape) { doc.removeEventListener('keydown', ovEscape, true); ovEscape = null; }
       if (ovNode) ovNode.remove();
       ovNode = null;
     }

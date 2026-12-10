@@ -103,15 +103,14 @@ def test_depois_de_reinicio_a_primeira_apos_5h10_tambem_e_profunda():
     assert when == now and schedule.is_deep(last, when) is True
 
 
-def test_primeira_busca_depois_das_12h30_e_profunda_e_a_seguinte_nao():
+def test_meio_dia_nao_tem_busca_profunda():
     rng = random.Random(12)
     last = at(11, 55)
     when = next_run(last, last, rng)
-    while when < at(12, 30):                                  # anda de 10 a 25 min por vez até cruzar 12:30
+    while when < at(12, 30):
         last, when = when, next_run(when, when, rng)
-    assert when >= at(12, 30) and schedule.is_deep(last, when) is True
-    seguinte = next_run(when, when, random.Random(14))
-    assert schedule.is_deep(when, seguinte) is False
+    assert schedule.is_deep(last, when) is False         # cruzar 12:30 não torna a busca profunda
+    assert schedule.is_deep(at(12, 0), at(13, 0)) is False
 
 
 def test_plan_sorteia_junto_e_informa_se_e_profunda():
@@ -119,7 +118,7 @@ def test_plan_sorteia_junto_e_informa_se_e_profunda():
     when, deep = schedule.plan(last, last, random.Random(15))
     assert 10 <= (when - last).total_seconds() / 60 <= 25
     assert deep == schedule.is_deep(last, when)
-    assert schedule.plan(at(12, 31), at(12, 31), random.Random(16))[1] is False   # já passou das 12:30 nessa rodada
+    assert schedule.plan(at(12, 31), at(12, 31), random.Random(16))[1] is False
 
 
 # ---------- faixa de intervalo vinda das não lidas ----------

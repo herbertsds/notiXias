@@ -500,6 +500,23 @@ def test_somente_manual_executa_pedido_manual_no_modo_pedido(env, monkeypatch):
     assert _status(env)["last_mode"] == "deep"
 
 
+def test_manual_grava_ultima_busca_e_religar_auto_nao_dispara_na_hora(env, monkeypatch):
+    monkeypatch.setenv("ROBOT_AUTO", "0")
+    (env / "x_state.json").write_text("{}")
+    calls = _patch(monkeypatch, [{"ok": True}])
+    world["requests"] = [{"manual": True, "mode": "normal", "reason": "busca pedida pelo celular"}]
+    asyncio.run(_run_for(0.4))
+    st = _status(env)
+    assert len(calls) == 1 and st["last_run_at"] and st["last_ok_at"]   # a manual conta como última busca
+    # religa o automático e reinicia: o próximo horário parte dessa busca (intervalo sorteado), não é "agora"
+    monkeypatch.setenv("ROBOT_AUTO", "1")
+    calls2 = _patch(monkeypatch, [{"ok": True}], normal_at=lambda: now() + timedelta(minutes=15))  # o sorteio parte de last_run
+    asyncio.run(_run_for(0.4))
+    assert calls2 == []
+    st = _status(env)
+    assert datetime.fromisoformat(st["next_run_at"]) > now() and st["plan"]["base"] == st["last_run_at"]
+
+
 def test_somente_manual_descarta_pedido_automatico(env, monkeypatch):
     monkeypatch.setenv("ROBOT_AUTO", "0")
     (env / "x_state.json").write_text("{}")

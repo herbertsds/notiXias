@@ -1927,6 +1927,7 @@ const Api = (function () {
       runs: (limit) => call('GET', '/runs', { params: { limit } }),
       runNow: (body) => call('POST', '/robot/run-now', { body }),
       robotRunning: () => call('GET', '/robot/running'),
+      robotRequest: () => call('GET', '/robot/request'),
       putSession: (body) => call('PUT', '/robot/session', { body }),
       runFailed: (body) => call('POST', '/runs', { body }),
       runReport: (body) => call('POST', '/runs/report', { body }),
@@ -2108,6 +2109,7 @@ const Ui = (function () {
     let spdMenu = null;
     let wrapNode = null;
     let ovNode = null;
+    let ovEscape = null;
     let menuOpen = false;
     let lastModel = null;
     let observer = null;
@@ -2169,7 +2171,7 @@ const Ui = (function () {
       row.append(cell(centerButton(m), w.center));
       if (w.next) {
         row.append(cell(el(doc, 'button', {
-          class: 'primary' + (m.searching ? ' dim' : ''), 'data-act': 'next', 'aria-label': 'Próxima', disabled: !m.onNext || m.busy,
+          class: 'primary' + (m.searching ? ' dim' : ''), 'data-act': 'next', 'aria-label': 'Próxima', 'aria-disabled': m.searching ? 'true' : 'false', disabled: !m.onNext || m.busy,
           onclick: () => m.onNext && m.onNext(),
         }, m.nextLabel || '▶'), w.next));
       }
@@ -2199,7 +2201,7 @@ const Ui = (function () {
       if (wrapNode) wrapNode.remove();
       const menu = menuOpen
         ? el(doc, 'div', { class: 'menu', 'data-menu': '1' }, (m.menuItems || []).map((it) =>
-            el(doc, 'button', { class: it.dim ? 'dim' : '', onclick: () => { menuOpen = false; renderBar(lastModel); it.onClick(); } }, it.label)))
+            el(doc, 'button', { class: it.dim ? 'dim' : '', 'aria-disabled': it.dim ? 'true' : 'false', onclick: () => { menuOpen = false; renderBar(lastModel); it.onClick(); } }, it.label)))
         : null;
       const inner = el(doc, 'div', { class: 'inner' }, menu, m.mode === 'nav' ? navRow(m) : readRow(m));
       wrapNode = el(doc, 'div', { class: 'wrap ' + (m.layout || 'full') }, inner);
@@ -2248,7 +2250,7 @@ const Ui = (function () {
     function showOverlay(o) {
       attach(ov);
       if (ovNode) ovNode.remove();
-      ovNode = el(doc, 'div', { class: 'ov' + (o.error ? ' error' : '') + (o.rows ? ' list' : '') },
+      ovNode = el(doc, 'div', { class: 'ov' + (o.error ? ' error' : '') + (o.rows ? ' list' : ''), role: o.dialog ? 'dialog' : 'status', 'aria-modal': o.dialog ? 'true' : 'false', 'aria-label': o.title || '', tabindex: '-1' },
         el(doc, 'h1', {}, o.title || ''),
         o.detail ? el(doc, 'p', {}, o.detail) : null,
         o.rows
@@ -2258,9 +2260,18 @@ const Ui = (function () {
           : null,
         el(doc, 'div', { class: 'btns' }, (o.buttons || []).map((b) => el(doc, 'button', { onclick: b.onClick }, b.label))));
       ov.root.append(ovNode);
+      // diálogo de confirmação: foco no primeiro botão e Esc fecha (chama `onEscape`, ou só esconde)
+      if (ovEscape) { doc.removeEventListener('keydown', ovEscape, true); ovEscape = null; }
+      if (o.dialog) {
+        ovEscape = (e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); if (o.onEscape) o.onEscape(); else hideOverlay(); } };
+        doc.addEventListener('keydown', ovEscape, true);
+        const first = ovNode.querySelector('button');
+        if (first && first.focus) first.focus(); else if (ovNode.focus) ovNode.focus();
+      }
     }
 
     function hideOverlay() {
+      if (ovEscape) { doc.removeEventListener('keydown', ovEscape, true); ovEscape = null; }
       if (ovNode) ovNode.remove();
       ovNode = null;
     }
@@ -2770,9 +2781,9 @@ async function startApp() {
       { label: 'Execuções…', onClick: showRuns },
       { label: st && st.robot && st.robot.paused ? '⚠ Robô parado: enviar sessão do X agora' : 'Enviar sessão do X para o robô', onClick: sendSession },
       { label: 'Enviar sessão sozinho se o robô parar: ' + (cfg.autoSendSession ? 'sim' : 'não'), onClick: () => { cfg.autoSendSession = !cfg.autoSendSession; saveCfg(); drawBar(); } },
-      { label: 'Buscar novas agora', onClick: () => startFetch(), dim: serverBusy(st) },
-      { label: 'Buscar novas (varredura profunda do feed)', onClick: () => startFetch(true), dim: serverBusy(st) },
-      { label: 'Verificar perfis de quem sigo (profunda)', onClick: () => startProfilesRun(), dim: serverBusy(st) },
+      { label: 'Buscar novas agora', onClick: () => startFetch(false, { confirm: true }), dim: serverBusy(st) },
+      { label: 'Buscar novas (varredura profunda do feed)', onClick: () => startFetch(true, { confirm: true }), dim: serverBusy(st) },
+      { label: 'Verificar perfis de quem sigo (profunda)', onClick: () => startProfilesRun({ confirm: true }), dim: serverBusy(st) },
       { label: followingLabel(st), onClick: () => startFollowingRefresh() },
       { label: 'Mão: ' + CYCLE.layout.label[cfg.layout], onClick: () => cycle('layout') },
       { label: 'Botões: ' + CYCLE.buttons.label[cfg.buttons], onClick: () => cycle('buttons') },
@@ -2822,7 +2833,7 @@ async function startApp() {
       total: inEntry ? st.total_visible : null,
       notice: message || notice || null,
       onPrev: inEntry ? onPrev : null,
-      onNext: inEntry ? onNext : resumeReading,
+      onNext: inEntry ? onNext : () => resumeReading({ confirm: true }),
       nextLabel: inEntry && st.unread_after === 0 ? '⟳' : '▶',
       onToggle: toggleMode,
       navItems: NAV_ITEMS(),
@@ -2878,7 +2889,7 @@ async function startApp() {
     go(entry.url);
   }
 
-  async function resumeReading() {
+  async function resumeReading(opts) {
     if (appRole === 'detached') return void appCall('nx_nav', { dir: 'fwd' });
     const st = await api.state();
     const act = Core.resumeAction(st);
@@ -2887,7 +2898,7 @@ async function startApp() {
       const q = await api.queue({ after: st.cursor_seq || 0, limit: 1 });
       if (q.items.length) return openEntry(q.items[0]);
     }
-    return startFetch();
+    return startFetch(false, opts);
   }
 
   async function guarded(fn) {
@@ -2926,11 +2937,11 @@ async function startApp() {
       await appSwap(neighbors.next[0], 'fwd', curEntry.seq)) return;
     const st = await api.state();
     const cur = st.current;
-    if (!cur) return resumeReading();
+    if (!cur) return resumeReading({ confirm: true });
     await api.views({ seqs: [cur.seq] });
     const q = await api.queue({ after: cur.seq, limit: 1 });
     if (q.items.length) return openEntry(q.items[0]);
-    return startFetch();
+    return startFetch(false, { confirm: true });
   });
 
   const onPrev = () => navCooling() ? undefined : guarded(async () => {
@@ -3328,7 +3339,58 @@ async function startApp() {
   const RUN_MAX_MS = 130 * 60 * 1000;      // maior prazo de uma execução do robô (perfis: 120 min)
   const MODE_LABEL = { normal: 'busca', deep: 'busca profunda do feed', profiles: 'verificação de perfis' };
   let watching = false;
-  const serverBusy = (st) => watching || !!(st && st.robot && st.robot.running);
+  // Estado da busca no servidor (GET /robot/running e /robot/request), atualizado a cada 15 s com a UI visível e antes de cada pedido.
+  let srv = { running: false, pending: false, kind: null, started_at: null };
+  const serverBusy = (st) => watching || srv.running || srv.pending || !!(st && st.robot && st.robot.running);
+  const KIND_LABEL = { normal: 'normal', deep: 'profunda', profiles: 'de perfis', following: 'de contas seguidas' };
+
+  // `ok: false` quando /robot/running falhou: nesse caso não bloqueia o dono.
+  async function fetchServerSearchState() {
+    let r;
+    try { r = await api.robotRunning(); } catch (e) { return { ok: false, running: false, pending: false, kind: null, started_at: null }; }
+    let pending = false;
+    if (!r.running) { try { pending = !!(await api.robotRequest()).pending; } catch (e) { /* sem o pedido pendente, segue */ } }
+    return { ok: true, running: !!r.running, pending, kind: r.kind || null, started_at: r.started_at || null };
+  }
+
+  async function refreshServerState() {
+    if (cfg.bot) return;
+    const s = await fetchServerSearchState();
+    const changed = s.running !== srv.running || s.pending !== srv.pending;
+    srv = s.ok ? s : { running: false, pending: false, kind: null, started_at: null };
+    if (changed) drawBar();
+  }
+  let srvTimer = null;
+  function startServerStatePoll() {
+    if (srvTimer || cfg.bot) return;
+    refreshServerState();
+    srvTimer = setInterval(() => { if (document.visibilityState !== 'hidden' && barState) refreshServerState(); }, 15000);
+  }
+
+  function elapsedText(iso) {
+    const t = iso ? Date.parse(iso) : NaN;
+    if (!isFinite(t)) return '';
+    const m = Math.max(0, Math.floor((Date.now() - t) / 60000));
+    if (m < 1) return ' (começou agora há pouco)';
+    return ' (começou há ' + (m < 60 ? m + ' min' : Math.floor(m / 60) + ' h ' + String(m % 60).padStart(2, '0') + ' min') + ')';
+  }
+
+  // Clique do dono em "buscar": avisa se já há busca (em andamento ou pedida); senão pede confirmação antes de pedir ao servidor.
+  async function confirmServerSearch(mode) {
+    const s = await fetchServerSearchState();
+    srv = s.ok ? s : { running: false, pending: false, kind: null, started_at: null };
+    drawBar();
+    if (s.running) {
+      ui.toast('Já há uma busca em andamento' + (s.kind && KIND_LABEL[s.kind] ? ' (' + KIND_LABEL[s.kind] + ')' : '') + elapsedText(s.started_at) + '.', { tone: 'warn', ms: 6000 });
+      return;
+    }
+    if (s.pending) { ui.toast('Já há uma busca pedida; o servidor vai começar em instantes.', { tone: 'warn', ms: 6000 }); return; }
+    ui.showOverlay({
+      dialog: true, title: 'Pedir uma nova atualização ao servidor?',
+      onEscape: ui.hideOverlay,
+      buttons: [{ label: 'Confirmar', onClick: () => requestServerSearch(mode) }, { label: 'Cancelar', onClick: ui.hideOverlay }],
+    });
+  }
 
   function searchResultText(r) {
     if (!r || !r.result) return { text: 'Busca concluída', tone: 'ok' };
@@ -3416,8 +3478,8 @@ async function startApp() {
   }
 
   // ---------- busca de novas ----------
-  async function startFetch(deep) {
-    if (!cfg.bot) return requestServerSearch(deep ? 'deep' : 'normal');
+  async function startFetch(deep, opts) {
+    if (!cfg.bot) return opts && opts.confirm ? confirmServerSearch(deep ? 'deep' : 'normal') : requestServerSearch(deep ? 'deep' : 'normal');
     // Sem a lista de contas seguidas (nunca lida), lê primeiro; se falhou há pouco, segue sem ela.
     try {
       const f = await api.following();
@@ -3618,8 +3680,8 @@ async function startApp() {
   const profileUrl = (p) => 'https://x.com/' + p.handles[p.i] + (p.tab === 'replies' ? '/with_replies' : '');
 
   // Verificação dos perfis (a "profunda dos perfis"): não lê o feed, só os perfis de quem você segue.
-  async function startProfilesRun() {
-    if (!cfg.bot) return requestServerSearch('profiles');
+  async function startProfilesRun(opts) {
+    if (!cfg.bot) return opts && opts.confirm ? confirmServerSearch('profiles') : requestServerSearch('profiles');
     ui.hideOverlay();
     // Fronteira: o começo da última verificação de perfis concluída, no máximo 24 h atrás.
     let boundary = Date.now() - 24 * 3600 * 1000;
@@ -4026,6 +4088,7 @@ async function startApp() {
       feed = st.feed;
       flushFollowOps();
       resumeServerSearch();
+      startServerStatePoll();
       autoSendSession(st);
       const cmd = takeLaunch();
       if (cmd) {

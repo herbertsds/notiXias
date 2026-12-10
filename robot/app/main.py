@@ -2,7 +2,7 @@
 
 Três tipos de execução:
 - normal: busca novas (intervalo sorteado conforme as não lidas);
-- deep: busca profunda do FEED (a primeira a partir das 05:10 e das 12:30);
+- deep: busca profunda do FEED (só a primeira a partir das 05:10);
 - profiles: verificação dos PERFIS de quem você segue (uma por dia, sorteada entre 03:00 e 03:30).
 Também atende a pedidos de busca imediata feitos pela API (a leitura atravessou 30, 15 ou 6 não lidas) e adota o horário
 antecipado pela API quando a faixa de intervalo muda."""
@@ -277,7 +277,7 @@ async def main() -> None:
                     kind = MODE_OF.get(req.get("mode") or "normal", "normal")
                     log.info("busca pedida pelo celular: %s", kind)
                 elif outcome == "request":
-                    # busca pedida pela leitura: normal (ou profunda do feed, se for a primeira depois de 05:10/12:30)
+                    # busca pedida pela leitura: normal (ou profunda do feed, se for a primeira depois de 05:10)
                     kind = "deep" if schedule.is_deep(last_run, datetime.now(timezone.utc)) else "normal"
                     log.info("busca pedida pela leitura: %s", why)
                 elif kind != "profiles" and (status.get("plan") or {}).get("deep") is not None:

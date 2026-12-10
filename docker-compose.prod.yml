@@ -38,7 +38,7 @@ services:
       MONGO_DB: ${MONGO_DB:-notixias}
       API_KEY_HASH: ${API_KEY_HASH}
       LOG_LEVEL: ${LOG_LEVEL:-info}
-      ROBOT_AUTO: "0"   # somente manual: a API não cria pedidos automáticos (só POST /robot/run-now)
+      ROBOT_AUTO: "1"   # agenda automática ligada (pedidos manuais via POST /robot/run-now continuam valendo)
     volumes:
       - ./userscript:/userscript:ro   # o app do Android baixa daqui o script mais novo (GET /api/v1/userscript)
       - ./android-dist:/android-dist:ro   # e o próprio APK novo (GET /api/v1/app/version e /api/v1/app/apk)
@@ -72,7 +72,7 @@ services:
       API_BASE_URL: http://api:8000
       API_KEY_FILE: /run/secrets/api_key
       DATA_DIR: /data
-      ROBOT_AUTO: "0"   # somente manual: não agenda nada; só roda o que for pedido (POST /robot/run-now)
+      ROBOT_AUTO: "1"   # agenda automática ligada (pedidos manuais via POST /robot/run-now continuam valendo)
     volumes:
       - ./robot_data:/data
       - ./.secrets/api_key.txt:/run/secrets/api_key:ro

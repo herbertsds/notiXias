@@ -42,6 +42,7 @@ const Api = (function () {
       runs: (limit) => call('GET', '/runs', { params: { limit } }),
       runNow: (body) => call('POST', '/robot/run-now', { body }),
       robotRunning: () => call('GET', '/robot/running'),
+      robotRequest: () => call('GET', '/robot/request'),
       putSession: (body) => call('PUT', '/robot/session', { body }),
       runFailed: (body) => call('POST', '/runs', { body }),
       runReport: (body) => call('POST', '/runs/report', { body }),

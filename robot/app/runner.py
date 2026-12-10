@@ -153,6 +153,23 @@ async def run_once(
         except Exception as e:  # noqa: BLE001
             result = RunResult(ok=False, error=f"não abriu o X: {str(e)[:150]}")
             return result
+        # Clique nativo do Playwright na aba "Seguindo" (tab index 1). Mais confiável que dispatchEvent
+        # porque o Firefox/Camoufox processa como clique humano real, ativando os handlers do React.
+        if "/home" in start_url:
+            try:
+                tabs = page.locator('[role="tablist"] [role="tab"]')
+                await tabs.nth(0).wait_for(state="visible", timeout=15_000)
+                count = await tabs.count()
+                if count >= 2:
+                    selected = await tabs.nth(1).get_attribute("aria-selected")
+                    if selected != "true":
+                        await tabs.nth(1).click()
+                        log.info("aba Seguindo: clicou (Playwright)")
+                        await asyncio.sleep(3)
+                    else:
+                        log.info("aba Seguindo: já selecionada")
+            except Exception as e:  # noqa: BLE001
+                log.warning("aba Seguindo: falhou (%s)", str(e)[:100])
         deadline = time.monotonic() + timeout_s
         skips = 0
         kick = time.time()  # último momento em que o robô mexeu na página (conta como sinal de vida)

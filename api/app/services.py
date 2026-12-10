@@ -698,6 +698,15 @@ def run_now(db, mode: str) -> dict:
         return {"accepted": False, "running": True, "kind": r.get("kind")}
     req = db.meta.find_one({"_id": "robot_request"})
     if req and req.get("pending"):
+        if mode == "deep" and (req.get("mode") or "normal") == "normal":
+            # a busca profunda substitui um pedido normal pendente (nunca o contrário)
+            db.meta.replace_one(
+                {"_id": "robot_request"},
+                {"_id": "robot_request", "pending": True, "reason": "busca pedida pelo celular", "manual": True, "mode": "deep",
+                 "threshold": None, "unread": None, "requested_at": now()},
+            )
+            _log_run_event(db, "request", f"Busca pedida pelo celular ({MODE_PT[mode]}): substituiu o pedido normal pendente", source="manual", mode=mode)
+            return {"accepted": True, "running": False, "already_pending": True, "upgraded": True}
         return {"accepted": True, "running": False, "already_pending": True}
     db.meta.replace_one(
         {"_id": "robot_request"},
@@ -730,7 +739,11 @@ def purge_old(db, days: int) -> dict:
 
 
 def request_robot_run(db, reason: str, threshold: int, unread: int) -> None:
-    """Pede ao robô uma busca agora (ele confere a cada poucos segundos) e deixa o motivo no histórico."""
+    """Pede ao robô uma busca agora (ele confere a cada poucos segundos) e deixa o motivo no histórico.
+    Não rebaixa: se já há um pedido profundo pendente, ele permanece."""
+    cur = db.meta.find_one({"_id": "robot_request"})
+    if cur and cur.get("pending") and cur.get("mode") == "deep":
+        return
     db.meta.replace_one(
         {"_id": "robot_request"},
         {"_id": "robot_request", "pending": True, "reason": reason, "threshold": threshold, "unread": unread, "requested_at": now()},

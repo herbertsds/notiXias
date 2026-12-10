@@ -35,6 +35,21 @@ def test_pedido_repetido_nao_duplica_e_busca_em_andamento_recusa(client):
     assert _req(client)["pending"] is False                              # nada foi criado
 
 
+def test_pedido_profundo_substitui_normal_pendente_e_normal_nao_rebaixa_profundo(client, db):
+    assert client.post("/api/v1/robot/run-now", json={"mode": "normal"}).json() == {"accepted": True, "running": False}
+    up = client.post("/api/v1/robot/run-now", json={"mode": "deep"}).json()
+    assert up == {"accepted": True, "running": False, "already_pending": True, "upgraded": True}
+    req = _req(client)
+    assert req["pending"] is True and req["mode"] == "deep" and req["manual"] is True
+    down = client.post("/api/v1/robot/run-now", json={"mode": "normal"}).json()
+    assert down == {"accepted": True, "running": False, "already_pending": True}
+    assert _req(client)["mode"] == "deep"
+    svc.request_robot_run(db, "restam 5 não lidas (abaixo de 6)", 6, 5)         # caminho automático também não rebaixa
+    assert _req(client)["mode"] == "deep"
+    again = client.post("/api/v1/robot/run-now", json={"mode": "deep"}).json()
+    assert again == {"accepted": True, "running": False, "already_pending": True}
+
+
 def test_estado_rodando_aparece_no_state_e_traz_o_resultado_ao_terminar(client):
     assert client.get("/api/v1/state").json()["robot"] == {"running": False, "kind": None, "paused": False}
     client.put("/api/v1/robot/running", json={"running": True, "kind": "deep", "trigger": "busca pedida pelo celular"})

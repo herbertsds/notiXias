@@ -3406,6 +3406,7 @@ async function startApp() {
   // Garante que o feed está na aba "Seguindo" (por posição; se falhar, pelo texto). Devolve false se não conseguiu.
   // No robô o diagnóstico vai para o console (o robô o captura); no uso manual fica quieto.
   async function ensureFeedTab() {
+    console.log('[notixias] ensureFeedTab: tab_index=' + feed.tab_index + ' path=' + location.pathname + ' bot=' + cfg.bot);
     if (feed.tab_index == null || location.pathname.replace(/\/+$/, '') !== '/home') return true;
     const dbg = (msg, extra) => {
       if (!cfg.bot) return;

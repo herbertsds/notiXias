@@ -104,6 +104,10 @@ async def wait_for_turn(status, status_path, api_base, key, when, kind, last_run
         now = datetime.now(timezone.utc)
         left = (when - now).total_seconds()
         if left <= 0:
+            # horário já vencido (inclusive na partida): um pedido pendente (manual, em especial) passa na frente da busca agendada
+            req = await notify.take_request(api_base, key)
+            if req:
+                return "request", when, req.get("reason"), req
             return "due", when, None, None
         await asyncio.sleep(min(left, POLL_S))
         slow = n % SLOW_EVERY == 0

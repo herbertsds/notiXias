@@ -136,7 +136,7 @@ Três buscas seguidas "travaram" (página em branco, vários recursos com `ERR_F
 
 ## Busca pedida pelo celular e limpeza diária (script 0.16.0)
 
-- O robô olha a API a cada **3 s** por pedidos (`manual` salta o intervalo mínimo de 3 min e usa o modo pedido: normal → Início, deep → feed profundo, profiles → perfis). Sessão nova, horário antecipado e limpeza são conferidos a cada 5 voltas (~15 s).
+- O robô olha a API a cada **3 s** por pedidos; um pedido pendente tem prioridade até sobre uma busca agendada já vencida (inclusive na partida) (`manual` salta o intervalo mínimo de 3 min e usa o modo pedido: normal → Início, deep → feed profundo, profiles → perfis). Sessão nova, horário antecipado e limpeza são conferidos a cada 5 voltas (~15 s).
 - Publica `PUT /robot/running` ao começar/terminar cada execução (com o resultado) e limpa o estado ao iniciar. Uma execução manual vira a "última busca": o próximo horário é sorteado a partir do fim dela.
 - **Limpeza diária** a partir das 06:00 (São Paulo), uma vez por data (`status.last_purge_date`): `POST /maintenance/purge {days:7}` apaga o que foi capturado há mais de 7 dias (não a posição de leitura).
 

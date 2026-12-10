@@ -341,6 +341,16 @@ def test_busca_pedida_pelo_celular_ignora_o_intervalo_minimo_usa_o_modo_e_public
     assert _status(env)["last_mode"] == "deep"
 
 
+def test_plano_vencido_com_pedido_manual_pendente_roda_o_pedido_e_nao_a_agendada(env, monkeypatch):
+    (env / "x_state.json").write_text("{}")
+    calls = _patch(monkeypatch, [{"ok": True}], normal_at=lambda: now() - timedelta(minutes=5))   # agendada já vencida
+    world["requests"] = [{"reason": "busca pedida pelo celular", "manual": True, "mode": "deep"}]
+    asyncio.run(_run_for(0.3))
+    assert calls
+    assert run_kwargs[0]["start_url"] == runner.DEEP_URL
+    assert (True, "deep", None) in world["running"]
+
+
 def test_busca_manual_logo_apos_outra_nao_espera_os_tres_minutos(env, monkeypatch):
     (env / "x_state.json").write_text("{}")
     calls = _patch(monkeypatch, [{"ok": True}])                              # a normal roda já; depois vem o pedido manual

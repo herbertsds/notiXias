@@ -638,8 +638,9 @@ const Xdom = (function () {
     if (typeof PointerEvent === 'undefined') { el.click(); return; }
     var rect = el.getBoundingClientRect();
     var pos = { clientX: rect.left + rect.width / 2, clientY: rect.top + rect.height / 2 };
+    var view = el.ownerDocument.defaultView || undefined;
     var pOpts = Object.assign({ bubbles: true, cancelable: true }, pos);
-    var mOpts = Object.assign({ bubbles: true, cancelable: true, view: window }, pos);
+    var mOpts = Object.assign({ bubbles: true, cancelable: true, view: view }, pos);
     el.dispatchEvent(new PointerEvent('pointerdown', pOpts));
     el.dispatchEvent(new MouseEvent('mousedown', mOpts));
     el.dispatchEvent(new PointerEvent('pointerup', pOpts));

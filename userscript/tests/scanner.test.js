@@ -324,3 +324,9 @@ test('teto maxCollect encerra antes da fronteira', async () => {
   const r = await Scanner.run(fakeEnv(timed(300), { win: 6 }), { ...TIMED, olderThanMs: T0 - 999 * H, maxCollect: 80 });
   assert.equal(r.reason, 'max_collect');
 });
+
+test('busca normal sem teto (maxCollect Infinity, maxMs 0) só para no fim do feed', async () => {
+  const r = await Scanner.run(fakeEnv(timed(300), { win: 6 }), { ...TIMED, olderThanMs: T0 - 999 * H, maxCollect: Infinity, maxMs: 0 });
+  assert.equal(r.reason, 'end');
+  assert.ok(r.seq.length > 80);
+});

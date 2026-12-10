@@ -2425,7 +2425,7 @@ async function startApp() {
   //   normal:   fronteira = início da última busca do feed que gravou posts - 30 min. Limites: 800 posts ou 20 min.
   //   profunda: fronteira = meia-noite (São Paulo) do dia em que o dono viu pela última vez onde parou. Limites: 900 posts ou 45 min.
   const FEED_SCAN = { maxSteps: 1e9, stepDelayMs: [900, 1700], stepFraction: 0.7, olderRun: 20, dropPromoted: true };
-  const NORMAL_SCAN = Object.assign({}, FEED_SCAN, { maxCollect: 800, maxMs: 20 * 60 * 1000 });
+  const NORMAL_SCAN = Object.assign({}, FEED_SCAN, { maxCollect: Infinity, maxMs: 0 }); // normal sem teto de posts nem de tempo: para só na fronteira, no fim do feed ou ao cancelar (o robô tem prazo de 60 min)
   const DEEP_SCAN = Object.assign({}, FEED_SCAN, { maxCollect: 900, maxMs: 45 * 60 * 1000 });
   const PROFILE_PAUSE_MS = [1500, 4000]; // pausa entre um perfil e o seguinte
   const PROFILE_MAX_FAILS = 5; // perfis seguidos sem conseguir ler antes de desistir da verificação

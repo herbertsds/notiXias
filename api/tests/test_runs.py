@@ -186,8 +186,10 @@ def _normal_frontier(client):
     return r.json()
 
 
-def _run(db, mode, started, *, ok=True, created=1, **extra):
+def _run(db, mode, started, *, ok=True, created=1, reason="time_boundary", **extra):
     from datetime import datetime
+    if reason is not None:
+        extra["reason"] = reason
     doc = {"at": datetime.fromisoformat(started), "source": "robot", "mode": mode, "ok": ok, "started_at": datetime.fromisoformat(started),
            "created": created, **extra}
     db.runs.insert_one(doc)
@@ -254,11 +256,11 @@ def test_busca_normal_grava_inicio_e_resultado_para_a_proxima_fronteira(client):
 
 
 def test_relatorio_da_profunda_alimenta_a_fronteira_da_normal(client):
-    body = {"source": "robot", "mode": "deep", "started_at": "2026-12-10T15:00:00+00:00", "created": 4, "updated": 0}
+    body = {"source": "robot", "mode": "deep", "started_at": "2026-12-10T15:00:00+00:00", "created": 4, "updated": 0, "reason": "time_boundary"}
     assert client.post("/api/v1/runs/report", json=body).status_code == 201
     assert _normal_frontier(client)["frontier"].startswith("2026-12-10T14:30:00")
     # profunda dos perfis não conta
-    perfis = {"source": "robot", "mode": "profiles", "started_at": "2026-12-10T18:00:00+00:00", "created": 5, "updated": 0}
+    perfis = {"source": "robot", "mode": "profiles", "started_at": "2026-12-10T18:00:00+00:00", "created": 5, "updated": 0, "reason": "time_boundary"}
     assert client.post("/api/v1/runs/report", json=perfis).status_code == 201
     assert _normal_frontier(client)["frontier"].startswith("2026-12-10T14:30:00")
 
@@ -272,7 +274,7 @@ def test_fronteira_profunda_continua_igual_com_execucoes_normais(client, db):
 def test_fronteira_normal_execucao_legada_sem_started_at_usa_at(client, db):
     from datetime import datetime
     def legacy(at, **kw):
-        db.runs.insert_one({"at": datetime.fromisoformat(at), "source": "robot", "mode": "normal", "ok": True, "created": 418, **kw})
+        db.runs.insert_one({"at": datetime.fromisoformat(at), "source": "robot", "mode": "normal", "ok": True, "created": 418, "reason": "anchor", **kw})
     legacy("2026-12-10T15:50:00")                                          # só `at` (fim do envio)
     f = _normal_frontier(client)
     assert f["source"] == "last_run" and f["frontier"].startswith("2026-12-10T15:20:00")   # at - 30 min
@@ -284,3 +286,19 @@ def test_fronteira_normal_execucao_legada_sem_started_at_usa_at(client, db):
     assert _normal_frontier(client)["frontier"].startswith("2026-12-10T16:30:00")
     legacy("2026-12-10T19:00:00", mode="profiles")
     assert _normal_frontier(client)["frontier"].startswith("2026-12-10T16:30:00")                      # perfis legados também não
+
+
+def test_fronteira_normal_so_conta_execucoes_que_chegaram_a_fronteira(client, db):
+    _run(db, "normal", "2026-12-08T12:00:00+00:00", reason="anchor")                # antiga: conta
+    _run(db, "deep", "2026-12-09T12:00:00+00:00", reason="time_boundary")           # conta
+    for i, r in enumerate(["end", "max_collect", "max_time", "max_steps", "cancelled", "gap_unresolved", None]):
+        _run(db, "normal", f"2026-12-10T0{i + 1}:00:00+00:00", reason=r)             # mais recentes, mas não chegaram
+    f = _normal_frontier(client)
+    assert f["source"] == "last_run" and f["frontier"].startswith("2026-12-09T11:30:00")
+    assert f["run"]["mode"] == "deep"
+
+
+def test_fronteira_normal_anchor_antiga_e_elegivel(client, db):
+    _run(db, "normal", "2026-12-10T21:00:00+00:00", reason="anchor", created=622)
+    _run(db, "normal", "2026-12-10T22:00:00+00:00", reason="end")
+    assert _normal_frontier(client)["frontier"].startswith("2026-12-10T20:30:00")

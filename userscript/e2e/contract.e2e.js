@@ -39,6 +39,7 @@ const feedItem = (id, author, reposter) => ({ id: String(id), author, reposter: 
   assert.equal(fr.source, 'fallback_24h');
   assert.match((await api.feedFrontier('deep')).source, /^(cursor_view|latest_view)$/);   // há visualizações
   r = await api.append({ items: [feedItem(60, 'd'), feedItem(20, 'c', 'zeca')].map(Core.toApiItem), anchor_found: true, batch_id: Core.newBatchId(),
+    scan: { reason: 'time_boundary', steps: 1, collected: 2 },
     run: { source: 'manual', mode: 'normal', started_at: startedAt, frontier: fr.frontier, frontier_source: fr.source } });
   assert.equal(r.created, 2); assert.equal(r.gap, false);
   fr = await api.feedFrontier('normal');                            // a próxima busca parte do início desta, menos 30 min

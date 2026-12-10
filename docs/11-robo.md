@@ -49,7 +49,7 @@ Desde 2026-10-09 são **duas execuções separadas**. A profunda do feed (acima)
 - Falhas seguidas: após **3**, o robô **pausa** (não insiste na conta). Sessão expirada (tela de login) pausa na hora.
 - **Pausa por falhas (não login) tenta de novo sozinha depois de 2 h**, uma vez; se falhar, pausa mais 2 h. A pausa por **login** só sai com sessão nova. **Reiniciar o contêiner zera a pausa** (desde 2026-10-14; antes ela sobrevivia ao reinício).
 - Pausado volta sozinho quando você envia uma **sessão nova** (o arquivo `x_state.json` muda; checagem a cada 60 s) ou ao reiniciar o contêiner.
-- Tempo máximo por execução: 25 min (profunda do feed: 60 min; verificação de perfis: 120 min).
+- Tempo máximo por execução: 60 min (normal e profunda do feed; verificação de perfis: 120 min).
 - **Vigia de travamento (desde 2026-10-07):** o script emite um batimento a cada passo; se o robô não vê progresso por **5 min**, a página travou. Na verificação de perfis ele **pula a conta travada** (até 4 por execução) e segue para a próxima; fora disso encerra a execução com erro "travou". Todas as leituras do navegador têm prazo, para um navegador pendurado nunca prender o robô. O script também começa sem esperar o evento `load` da página.
 - A chave da API **não passa pela página**: o Python coloca o cabeçalho; a rede do robô só alcança a API do notiXias; as funções expostas têm nome aleatório por execução.
 - Sem login automático: você entra **manualmente** (passo abaixo).
@@ -88,7 +88,7 @@ Os cookies do X rotacionam; o robô regrava `x_state.json` a cada execução bem
 4. (Obsoleto desde 2026-12-10: a fronteira do feed vem de `/runs/feed-frontier`; a de perfis continua `max(última, 24 h)`.) Janela máxima de **24 h** mesmo que a última profunda seja mais antiga.
 5. Limite de passos removido; ficam o fim do feed, 900 posts e 45 min no feed (e 150 passos por aba de perfil).
 6. (2026-12-10) Sem âncoras: nem a profunda nem a normal as usam mais.
-7. **Busca normal** (2026-12-10): mesmo motor da profunda (aba Seguindo obrigatória, 20 originais seguidos antes da fronteira, anúncios descartados). Fronteira = início da última busca do feed (normal ou profunda) que gravou posts − 30 min (`GET /runs/feed-frontier?mode=normal`; sem nenhuma, 24 h). Limites: 800 posts ou 20 min. Console: `[notixias] busca normal: fronteira=… source=…` e `[notixias] feed step normal`.
+7. **Busca normal** (2026-12-10): mesmo motor da profunda (aba Seguindo obrigatória, 20 originais seguidos antes da fronteira, anúncios descartados). Fronteira = início da última busca do feed (normal ou profunda) que gravou posts − 30 min (`GET /runs/feed-frontier?mode=normal`; sem nenhuma, 24 h). Sem teto de posts nem de tempo no script (prazo do robô: 60 min). Só execuções que chegaram à fronteira (`reason` `time_boundary`, ou `anchor` nas antigas) servem de referência; paradas por end/max_*/cancelled/gap e execuções sem `reason` não contam. Console: `[notixias] busca normal: fronteira=… source=…` e `[notixias] feed step normal`.
 
 ## Decisões tomadas sem perguntar (revisar)
 

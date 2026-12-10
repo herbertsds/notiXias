@@ -631,16 +631,19 @@ def _deep_frontier(db) -> dict:
     return {"frontier": _iso_utc(midnight), "source": source, "viewed_at": _iso_utc(viewed_at), "cursor_seq": cursor}
 
 
+FRONTIER_REACHED_REASONS = ("time_boundary", "anchor")  # motivos de parada que significam "chegou à fronteira"
 NORMAL_FRONTIER_MARGIN = timedelta(minutes=30)  # folga antes do início da última busca (o X reordena e atrasa posts)
 
 
 def _normal_frontier(db) -> dict:
     """Fronteira da busca normal do feed: o início da ÚLTIMA execução do FEED (normal ou profunda; perfis não contam) que
-    terminou bem e gravou resultados (`created` > 0), menos 30 min ("last_run"). A referência de cada execução é o
+    terminou bem, gravou resultados (`created` > 0) e CHEGOU à fronteira (`reason` "time_boundary", ou "anchor" nas
+    execuções antigas; paradas por end/max_*/cancelled/gap e execuções sem `reason` não contam), menos 30 min ("last_run"). A referência de cada execução é o
     `started_at`; execuções antigas, sem ele, usam `at` (fim do envio; a margem de 30 min cobre a duração da busca).
     A mais recente pela referência vence. Sem nenhuma, agora - 24 h ("fallback_24h")."""
     found = list(db.runs.aggregate([
-        {"$match": {"mode": {"$in": ["normal", "deep"]}, "ok": True, "created": {"$gt": 0}}},
+        {"$match": {"mode": {"$in": ["normal", "deep"]}, "ok": True, "created": {"$gt": 0},
+                    "reason": {"$in": list(FRONTIER_REACHED_REASONS)}}},
         {"$addFields": {"ref": {"$ifNull": ["$started_at", "$at"]}}},
         {"$match": {"ref": {"$type": "date"}}},
         {"$sort": {"ref": -1, "_id": -1}},

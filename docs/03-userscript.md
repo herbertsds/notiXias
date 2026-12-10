@@ -31,8 +31,8 @@ Arquivo único (inicialmente): `userscript/notixias.user.js`. Roda em `https://x
 | `feedUrl` | `https://x.com/home` | Feed. Para uma Lista: `https://x.com/i/lists/<ID>`. |
 | `feedTabIndex` | `1` | Aba (0-based) a selecionar em `/home`. `1` = "Seguindo". `null` para listas. |
 | `maxSteps` | sem limite | Passos de rolagem por busca (o que limita são `maxCollect` e `maxMs`). |
-| `maxCollect` | `800` (normal) / `900` (profunda) | Máximo de aparições por busca. |
-| `maxMs` | 20 min (normal) / 45 min (profunda) | Tempo máximo da busca. |
+| `maxCollect` | sem limite (normal) / `900` (profunda) | Máximo de aparições por busca. |
+| `maxMs` | sem limite (normal) / 45 min (profunda) | Tempo máximo da busca. |
 | `olderRun` | `20` | Originais consecutivos anteriores à fronteira que encerram a busca. |
 | `stepDelayMs` | `[900, 1700]` | Pausa aleatória entre passos. |
 | `stepSize` | `0.7 × altura da janela` | Distância de cada rolagem. |
@@ -357,7 +357,7 @@ No app Userscripts, `GM_getValue`/`GM_setValue` devolvem Promise (no Tampermonke
 
 **Busca normal (2026-12-10).** Mesmo motor da profunda (`olderRun` 20, `dropPromoted`, `wrong_tab`, log por passo), com outra fronteira e outros limites:
 - Fronteira: `GET /runs/feed-frontier?mode=normal` = **início (`started_at`) da última execução do feed (normal ou profunda) que terminou bem e gravou posts (`created > 0`), menos 30 min** (`source = last_run`); sem nenhuma, agora − 24 h (`fallback_24h`). Se a chamada falhar, o script usa agora − 24 h. Console: `[notixias] busca normal: fronteira=… source=…`.
-- Limites: 800 posts ou 20 min; sem limite de passos.
+- Sem limite de posts, de tempo nem de passos (2026-12-10): para só na fronteira, no fim do feed ou ao cancelar; o robô corta em 60 min.
 - Registro: o `POST /queue/append` leva `run: { source, mode: "normal", started_at, frontier, frontier_source }`. `started_at` é o instante em que o script começou a busca (antes de pedir a fronteira): é dele que parte a próxima fronteira. A profunda grava o mesmo `started_at` em `POST /runs/report`.
 - `anchor_found` = chegou à fronteira (`time_boundary`) sem lacuna "Mostrar mais" aberta; senão `false`, e a API marca `gap_before` (regras de ordem e lacuna inalteradas).
 

@@ -79,7 +79,7 @@ Histórico de execuções, da mais recente para a mais antiga: `{ items: [{ at, 
 
 ### `GET /api/v1/runs/feed-frontier?mode=deep|normal`, `GET /api/v1/runs/deep-last` e `POST /api/v1/runs/report`
 
-`feed-frontier` devolve a fronteira de tempo da busca **do feed** (ISO em UTC); `mode` é obrigatório. (Substitui `/runs/deep-frontier` e `/queue/anchor`, removidas em 2026-12-10.)
+`feed-frontier` devolve a fronteira de tempo da busca **do feed** (ISO em UTC); `mode` é obrigatório. No modo `normal`, só servem de referência execuções que chegaram à fronteira (`reason` `time_boundary`, ou `anchor` nas antigas); paradas por end/max_*/cancelled/gap e execuções sem `reason` não contam. (Substitui `/runs/deep-frontier` e `/queue/anchor`, removidas em 2026-12-10.)
 
 `mode=normal` → `{ frontier, source, run }`: `frontier` = `started_at` da **última execução do feed** (`mode` `normal` ou `deep`; perfis e contas seguidas não entram) com `ok = true` e `created > 0`, **menos 30 min**; `source = "last_run"` e `run = { mode, started_at, created }`. A referência de cada execução é o `started_at`; as antigas, sem ele, usam `at` (fim do envio; a margem de 30 min cobre a duração). Vence a mais recente pela referência. Sem nenhuma: `source = "fallback_24h"`, `frontier` = agora − 24 h, `run = null`.
 

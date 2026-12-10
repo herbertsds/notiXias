@@ -243,7 +243,7 @@ def test_busca_profunda_do_feed_tem_url_e_prazo_proprios(env, monkeypatch):
     asyncio.run(_run_for(0.3))
     assert run_kwargs[0]["start_url"] == runner.DEEP_URL and run_kwargs[0]["timeout_s"] == runner.DEEP_TIMEOUT_S
     assert run_kwargs[1]["start_url"] == runner.HOME_URL and run_kwargs[1]["timeout_s"] == runner.NORMAL_TIMEOUT_S
-    assert runner.PROFILES_TIMEOUT_S > runner.DEEP_TIMEOUT_S > runner.NORMAL_TIMEOUT_S
+    assert runner.PROFILES_TIMEOUT_S > runner.DEEP_TIMEOUT_S >= runner.NORMAL_TIMEOUT_S
 
 
 def test_sessao_enviada_pelo_navegador_tira_o_robo_da_pausa_e_grava_o_arquivo(env, monkeypatch):

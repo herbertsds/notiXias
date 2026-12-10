@@ -1,15 +1,16 @@
-"""Uma execução: abre o X (sessão do dono) num Chromium sem tela, injeta o userscript e espera o resultado."""
+"""Uma execução: abre o X (sessão do dono) num Camoufox (Firefox anti-detecção) sem tela, injeta o userscript e espera o resultado."""
 import asyncio
 import json
 import logging
 import os
 import secrets
+import sys
 import time
 from pathlib import Path
 from urllib.parse import urlparse
 
 import httpx
-from playwright.async_api import async_playwright
+from camoufox.async_api import AsyncCamoufox
 
 log = logging.getLogger("robot")
 
@@ -21,10 +22,6 @@ NORMAL_TIMEOUT_S = 25 * 60
 DEEP_TIMEOUT_S = 60 * 60       # busca profunda do feed (até 45 min de rolagem)
 FOLLOWING_TIMEOUT_S = 20 * 60
 PROFILES_TIMEOUT_S = 120 * 60  # perfil de cada conta seguida, aba Posts e aba Respostas
-# Parecido com um Chrome comum de computador (sem "HeadlessChrome").
-USER_AGENT = (
-    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-)
 VIEWPORT = {"width": 1280, "height": 1400}
 SHIM_PATH = Path(__file__).with_name("shim.js")
 
@@ -121,92 +118,95 @@ async def run_once(
 
     names = {k: "_nx" + secrets.token_hex(8) for k in ("get", "set", "http")}
     result = RunResult(ok=False, error="não terminou")
-    async with async_playwright() as pw:
-        browser = await pw.chromium.launch(headless=headless, args=["--disable-blink-features=AutomationControlled"])
+    # O Camoufox gera a identidade do navegador (User-Agent, tela, fontes...) de forma coerente; não se define UA aqui.
+    # "virtual" = janela de verdade numa tela virtual (Xvfb), bem menos detectável que o headless puro (só no Linux).
+    mode = "virtual" if headless and sys.platform.startswith("linux") else headless
+    cm = AsyncCamoufox(headless=mode, locale="pt-BR", i_know_what_im_doing=True)
+    browser = await cm.__aenter__()
+    try:
+        ctx_args = dict(
+            viewport=VIEWPORT, locale="pt-BR", timezone_id="America/Sao_Paulo",
+            extra_http_headers={"Accept-Language": "pt-BR,pt;q=0.9,en;q=0.8"},
+        )
+        if state_path.exists():
+            ctx_args["storage_state"] = str(state_path)
+        context = await browser.new_context(**ctx_args)
+        await context.expose_function(names["get"], nx_get)
+        await context.expose_function(names["set"], nx_set)
+        await context.expose_function(names["http"], nx_http)
+        await context.add_init_script(build_init_script(bundle, names))
+        # vídeo não é necessário para ler o feed e pesa; o resto carrega normalmente
+        await context.route("**/*", lambda route: route.abort() if route.request.resource_type == "media" else route.fallback())
+        if route_hook:
+            await route_hook(context)
+        page = await context.new_page()
+        console: list[str] = []
+        page.on("console", lambda m: console.append(f"{m.type}: {m.text[:200]}"))
+        page.on("pageerror", lambda e: console.append(f"pageerror: {str(e)[:300]}"))
         try:
-            ctx_args = dict(
-                user_agent=USER_AGENT, viewport=VIEWPORT, locale="pt-BR", timezone_id="America/Sao_Paulo",
-                extra_http_headers={"Accept-Language": "pt-BR,pt;q=0.9,en;q=0.8"},
-            )
-            if state_path.exists():
-                ctx_args["storage_state"] = str(state_path)
-            context = await browser.new_context(**ctx_args)
-            await context.expose_function(names["get"], nx_get)
-            await context.expose_function(names["set"], nx_set)
-            await context.expose_function(names["http"], nx_http)
-            await context.add_init_script(build_init_script(bundle, names))
-            # vídeo não é necessário para ler o feed e pesa; o resto carrega normalmente
-            await context.route("**/*", lambda route: route.abort() if route.request.resource_type == "media" else route.fallback())
-            if route_hook:
-                await route_hook(context)
-            page = await context.new_page()
-            console: list[str] = []
-            page.on("console", lambda m: console.append(f"{m.type}: {m.text[:200]}"))
-            page.on("pageerror", lambda e: console.append(f"pageerror: {str(e)[:300]}"))
-            try:
-                await page.goto(start_url, wait_until="domcontentloaded", timeout=60_000)
-            except Exception as e:  # noqa: BLE001
-                result = RunResult(ok=False, error=f"não abriu o X: {str(e)[:150]}")
-                return result
-            deadline = time.monotonic() + timeout_s
-            skips = 0
-            kick = time.time()  # último momento em que o robô mexeu na página (conta como sinal de vida)
-            while time.monotonic() < deadline:
-                await asyncio.sleep(2)
-                url = page.url
-                if "/i/flow/login" in url or url.rstrip("/").endswith("/login"):
-                    result = RunResult(ok=False, error="sessão do X expirada (tela de login)", login=True)
-                    break
-                r = await bounded_eval(page, "window.__nxBotResult || null")
-                if r:
-                    result = RunResult(r)
-                    break
-                try:
-                    beat = int(store.get("nx_beat") or 0) / 1000
-                except ValueError:
-                    beat = 0
-                if time.time() - max(beat, kick) <= stall_s:
-                    continue
-                # Sem sinal de progresso: a página travou (navegação pendurada, script que não iniciou...).
-                phase = {}
-                try:
-                    phase = json.loads(store.get("nx_phase") or "{}")
-                except ValueError:
-                    pass
-                if phase.get("name") == "profiles" and skips < MAX_STALL_SKIPS:
-                    skips += 1
-                    nxt = skip_profile(phase)
-                    store["nx_phase"] = json.dumps(nxt)
-                    log.warning("sem progresso há %ss em %s: pulando @%s", stall_s, url, phase["handles"][phase["i"]] if phase["i"] < len(phase["handles"]) else "?")
-                    kick = time.time()
-                    try:
-                        await asyncio.wait_for(page.goto(profile_url(nxt), wait_until="domcontentloaded", timeout=45_000), 60)
-                    except Exception:  # noqa: BLE001
-                        pass
-                    continue
-                result = RunResult(ok=False, error=f"travou: sem progresso por {stall_s // 60} min", stalled=True, skipped_stalled=skips)
-                break
-            else:
-                result = RunResult(ok=False, error=f"tempo esgotado ({timeout_s // 60} min)")
-            if not result.get("ok"):
-                # diagnóstico: onde a página parou (sem texto de posts: só o início do corpo); cada leitura com prazo
-                body = await bounded_eval(page, "document.body ? document.body.innerText.slice(0, 200) : ''")
-                ui = await bounded_eval(
-                    page,
-                    "[...document.querySelectorAll('*')].filter(e=>e.shadowRoot).map(e=>[...e.shadowRoot.children].filter(c=>c.tagName!=='STYLE').map(c=>c.textContent).join(' ').replace(/\\s+/g,' ').slice(0,300))",
-                )
-                result["diag"] = {"url": page.url, "ui": ui, "body": (body or "").replace("\n", " ")[:120], "console": console[-8:]}
-            if result.get("ok"):
-                # guarda os cookies renovados (o X rotaciona alguns)
-                try:
-                    await context.storage_state(path=str(state_path))
-                    os.chmod(state_path, 0o600)
-                except Exception as e:  # noqa: BLE001
-                    log.warning("não consegui salvar a sessão: %s", e)
+            await page.goto(start_url, wait_until="domcontentloaded", timeout=60_000)
+        except Exception as e:  # noqa: BLE001
+            result = RunResult(ok=False, error=f"não abriu o X: {str(e)[:150]}")
             return result
-        finally:
+        deadline = time.monotonic() + timeout_s
+        skips = 0
+        kick = time.time()  # último momento em que o robô mexeu na página (conta como sinal de vida)
+        while time.monotonic() < deadline:
+            await asyncio.sleep(2)
+            url = page.url
+            if "/i/flow/login" in url or url.rstrip("/").endswith("/login"):
+                result = RunResult(ok=False, error="sessão do X expirada (tela de login)", login=True)
+                break
+            r = await bounded_eval(page, "window.__nxBotResult || null")
+            if r:
+                result = RunResult(r)
+                break
             try:
-                await asyncio.wait_for(browser.close(), 30)
-            except Exception:  # noqa: BLE001  (navegador pendurado: o contêiner do robô o encerra ao reiniciar)
+                beat = int(store.get("nx_beat") or 0) / 1000
+            except ValueError:
+                beat = 0
+            if time.time() - max(beat, kick) <= stall_s:
+                continue
+            # Sem sinal de progresso: a página travou (navegação pendurada, script que não iniciou...).
+            phase = {}
+            try:
+                phase = json.loads(store.get("nx_phase") or "{}")
+            except ValueError:
                 pass
-            result["duration_s"] = round(time.monotonic() - t0, 1)
+            if phase.get("name") == "profiles" and skips < MAX_STALL_SKIPS:
+                skips += 1
+                nxt = skip_profile(phase)
+                store["nx_phase"] = json.dumps(nxt)
+                log.warning("sem progresso há %ss em %s: pulando @%s", stall_s, url, phase["handles"][phase["i"]] if phase["i"] < len(phase["handles"]) else "?")
+                kick = time.time()
+                try:
+                    await asyncio.wait_for(page.goto(profile_url(nxt), wait_until="domcontentloaded", timeout=45_000), 60)
+                except Exception:  # noqa: BLE001
+                    pass
+                continue
+            result = RunResult(ok=False, error=f"travou: sem progresso por {stall_s // 60} min", stalled=True, skipped_stalled=skips)
+            break
+        else:
+            result = RunResult(ok=False, error=f"tempo esgotado ({timeout_s // 60} min)")
+        if not result.get("ok"):
+            # diagnóstico: onde a página parou (sem texto de posts: só o início do corpo); cada leitura com prazo
+            body = await bounded_eval(page, "document.body ? document.body.innerText.slice(0, 200) : ''")
+            ui = await bounded_eval(
+                page,
+                "[...document.querySelectorAll('*')].filter(e=>e.shadowRoot).map(e=>[...e.shadowRoot.children].filter(c=>c.tagName!=='STYLE').map(c=>c.textContent).join(' ').replace(/\\s+/g,' ').slice(0,300))",
+            )
+            result["diag"] = {"url": page.url, "ui": ui, "body": (body or "").replace("\n", " ")[:120], "console": console[-8:]}
+        if result.get("ok"):
+            # guarda os cookies renovados (o X rotaciona alguns)
+            try:
+                await context.storage_state(path=str(state_path))
+                os.chmod(state_path, 0o600)
+            except Exception as e:  # noqa: BLE001
+                log.warning("não consegui salvar a sessão: %s", e)
+        return result
+    finally:
+        try:
+            await asyncio.wait_for(cm.__aexit__(None, None, None), 30)
+        except Exception:  # noqa: BLE001  (navegador pendurado: o contêiner do robô o encerra ao reiniciar)
+            pass
+        result["duration_s"] = round(time.monotonic() - t0, 1)

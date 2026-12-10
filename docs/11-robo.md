@@ -4,7 +4,7 @@ Decisão do dono (2026-10-06): aceitar o risco de uma automação no servidor qu
 
 ## O que é
 
-Um contêiner `robot` (docker-compose.prod.yml) com Chromium sem tela (Playwright). A cada execução ele:
+Um contêiner `robot` (docker-compose.prod.yml) com Camoufox (Firefox anti-detecção, via Playwright) sem tela. A cada execução ele:
 
 1. abre `https://x.com/home?nx=update` com a **sua sessão** (cookies de `robot_data/x_state.json`);
 2. injeta o **mesmo userscript** que roda no navegador (`notixias.user.js`), com `GM_*` simulados (`robot/app/shim.js`);
@@ -59,7 +59,7 @@ Desde 2026-10-09 são **duas execuções separadas**. A profunda do feed (acima)
 No seu Mac:
 
 ```bash
-scripts/robot_login.sh              # abre um Chromium; entre na conta do X normalmente (com verificação, se pedir)
+scripts/robot_login.sh              # abre um Camoufox; entre na conta do X normalmente (com verificação, se pedir)
 scripts/robot_install_session.sh    # envia .secrets/x_state.json para o servidor
 ```
 
@@ -95,7 +95,7 @@ Os cookies do X rotacionam; o robô regrava `x_state.json` a cada execução bem
 2. **"Depois de 1h roda uma única vez"**: roda a primeira execução sorteada que cair após 01:00 (não exatamente 01:00).
 3. **Busca normal** (não profunda) a cada execução; o limite de rolagem do robô é 400 passos.
 4. **Pausa após 3 falhas** (e na hora se a sessão expirar); sem aviso externo (e-mail, push): só log e `status.json`.
-5. **Viewport** de 1280×1400 e user-agent de Chrome para Linux; vídeos bloqueados.
+5. **Viewport** de 1280×1400 e identidade (user-agent, tela, fontes) gerada pelo Camoufox, em modo `virtual` (Xvfb); vídeos bloqueados.
 6. A **conta** é a que você usar no `robot_login.sh` (a mesma da leitura, a menos que você escolha outra).
 7. O robô **não** lê a lista de contas seguidas sozinho: use o menu ⋯ do script (ou o atalho `?nx=following`) de vez em quando.
 8. Executa **uma busca por vez**; se você estiver lendo no celular ao mesmo tempo, não há conflito (o robô só acrescenta à fila).

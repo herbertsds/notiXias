@@ -83,6 +83,7 @@ services:
     environment:
       API_BASE_URL: http://api:8000
       DATA_DIR: /tmp/robot-data
+    shm_size: 1g   # o Firefox (Camoufox) usa /dev/shm; o padrão de 64 MB derruba as abas
     depends_on:
       api:
         condition: service_started

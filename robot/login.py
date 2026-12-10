@@ -1,34 +1,30 @@
 """Login MANUAL no X para o robô (rode no SEU computador; nada é automatizado).
 
-Abre um Chromium com janela; você entra na conta normalmente (usuário, senha, verificação). Quando a página inicial
-carregar, a sessão (cookies) é salva em .secrets/x_state.json e a janela fecha. Depois: scripts/robot_install_session.sh
+Abre um Camoufox (Firefox anti-detecção) com janela; você entra na conta normalmente (usuário, senha, verificação).
+Quando a página inicial carregar, a sessão (cookies) é salva em .secrets/x_state.json e a janela fecha. Depois: scripts/robot_install_session.sh
 """
 import sys
-import tempfile
 import time
 from pathlib import Path
 
-from playwright.sync_api import sync_playwright
+from camoufox.sync_api import Camoufox
 
 OUT = Path(__file__).resolve().parent.parent / ".secrets" / "x_state.json"
 
 
 def main() -> int:
     OUT.parent.mkdir(exist_ok=True)
-    with sync_playwright() as pw:
-        # Usa o Google Chrome instalado (não o Chromium do Playwright, que o Google e o X reconhecem como automatizado)
-        # e sem a marca de automação. Perfil temporário: nada do seu Chrome de uso diário é tocado.
-        profile = tempfile.mkdtemp(prefix="notixias-login-")
-        try:
-            ctx = pw.chromium.launch_persistent_context(
-                profile, channel="chrome", headless=False, no_viewport=True, chromium_sandbox=True,
-                ignore_default_args=["--enable-automation"], args=["--disable-blink-features=AutomationControlled"],
-            )
-        except Exception as e:  # noqa: BLE001
-            print(f"Não consegui abrir o Google Chrome ({str(e)[:120]}). Ele está instalado em /Applications?", file=sys.stderr)
-            return 1
-        browser = ctx
-        page = ctx.pages[0] if ctx.pages else ctx.new_page()
+    # Camoufox: Firefox com identidade de navegador coerente e sem a marca de automação (o X reconhece o Chromium do
+    # Playwright). Contexto novo e temporário: nada do seu navegador de uso diário é tocado.
+    try:
+        cm = Camoufox(headless=False, locale="pt-BR", i_know_what_im_doing=True)
+        browser = cm.__enter__()
+    except Exception as e:  # noqa: BLE001
+        print(f"Não consegui abrir o Camoufox ({str(e)[:120]}). Rode de novo scripts/robot_login.sh.", file=sys.stderr)
+        return 1
+    try:
+        ctx = browser.new_context(locale="pt-BR", timezone_id="America/Sao_Paulo", no_viewport=True)
+        page = ctx.new_page()
         page.goto("https://x.com/login")
         print("Entre na conta do X na janela que abriu. Tenho 10 minutos; ao chegar na página inicial eu salvo e fecho.")
         deadline = time.time() + 600
@@ -45,11 +41,11 @@ def main() -> int:
                 ctx.storage_state(path=str(OUT))
                 OUT.chmod(0o600)
                 print(f"Sessão salva em {OUT}")
-                browser.close()
                 return 0
         print("Tempo esgotado sem concluir o login.", file=sys.stderr)
-        browser.close()
         return 1
+    finally:
+        cm.__exit__(None, None, None)
 
 
 if __name__ == "__main__":

@@ -69,6 +69,17 @@ test('hasStatus / hasArticles', () => {
   assert.equal(Xdom.hasArticles(dom('<main></main>')), false);
 });
 
+test('tabsInfo e selectTabByText: diagnóstico e alternativa por texto', () => {
+  const d = dom('<div role="tablist"><div role="tab" aria-selected="true"> Para você </div><div role="tab" aria-selected="false">Seguindo</div></div>');
+  assert.deepEqual(Xdom.tabsInfo(d), { found: true, tabs: [{ text: 'Para você', selected: true }, { text: 'Seguindo', selected: false }] });
+  assert.deepEqual(Xdom.tabsInfo(dom('<main></main>')), { found: false, tabs: [] });
+  let clicked = 0;
+  d.querySelectorAll('[role="tab"]')[1].addEventListener('click', () => clicked++);
+  assert.deepEqual(Xdom.selectTabByText(d, /following|seguindo/i), { found: true, clicked: true, index: 1 });
+  assert.equal(clicked, 1);
+  assert.deepEqual(Xdom.selectTabByText(d, /nada/i), { found: false, clicked: false, index: -1 });
+});
+
 test('selectTab: seleciona por posição; não clica se já selecionada', () => {
   const d = dom(page());
   const second = d.querySelectorAll('[role="tab"]')[1];

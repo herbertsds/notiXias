@@ -247,6 +247,29 @@ const Xdom = (function () {
     return { found: true, clicked: true };
   }
 
+  // Estado das abas do feed (diagnóstico e verificação): texto aparado e aria-selected de cada uma.
+  function tabsInfo(root) {
+    const tl = root.querySelector('[role="tablist"]');
+    if (!tl) return { found: false, tabs: [] };
+    const tabs = Array.from(tl.querySelectorAll('[role="tab"]')).map((t) => ({
+      text: (t.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 40),
+      selected: t.getAttribute('aria-selected') === 'true',
+    }));
+    return { found: true, tabs };
+  }
+
+  // Alternativa à seleção por posição: a primeira aba cujo texto casa com `re` (ex.: /following|seguindo/i).
+  function selectTabByText(root, re) {
+    const tl = root.querySelector('[role="tablist"]');
+    if (!tl) return { found: false, clicked: false, index: -1 };
+    const tabs = Array.from(tl.querySelectorAll('[role="tab"]'));
+    const index = tabs.findIndex((t) => re.test((t.textContent || '').replace(/\s+/g, ' ').trim()));
+    if (index < 0) return { found: false, clicked: false, index: -1 };
+    if (tabs[index].getAttribute('aria-selected') === 'true') return { found: true, clicked: false, index };
+    tabs[index].click();
+    return { found: true, clicked: true, index };
+  }
+
   function maskHref(h) {
     try {
       const p = new URL(h, ORIGIN).pathname;
@@ -946,7 +969,7 @@ const Xdom = (function () {
 
   return {
     articles, parseArticle, readItems, threadLinks, pageItems, findDateRow, hasStatus, hasArticles,
-    selectTab, skeleton, isLoginPath, findBottomBars, findAppBanners, setBottomBarsHidden, setLandscapeLayout, layoutDebug, setAges, findTextMoreButtons, visibleVideo, controlsVisible, applyPlaybackRate, pageMissing, statusPresent, focalArticle, isBackButton, isShareButton, setHeaderStatic, videoFullscreenActive, disableCaptions, findGapButtons, findNewPostsPill,
+    selectTab, tabsInfo, selectTabByText, skeleton, isLoginPath, findBottomBars, findAppBanners, setBottomBarsHidden, setLandscapeLayout, layoutDebug, setAges, findTextMoreButtons, visibleVideo, controlsVisible, applyPlaybackRate, pageMissing, statusPresent, focalArticle, isBackButton, isShareButton, setHeaderStatic, videoFullscreenActive, disableCaptions, findGapButtons, findNewPostsPill,
   };
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = Xdom;

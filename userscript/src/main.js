@@ -1036,12 +1036,35 @@ async function startApp() {
     else go(feed.url);
   }
 
+  // Garante que o feed está na aba "Seguindo" (por posição; se falhar, pelo texto). Devolve false se não conseguiu.
+  // No robô o diagnóstico vai para o console (o robô o captura); no uso manual fica quieto.
   async function ensureFeedTab() {
-    if (feed.tab_index == null || location.pathname.replace(/\/+$/, '') !== '/home') return;
+    if (feed.tab_index == null || location.pathname.replace(/\/+$/, '') !== '/home') return true;
+    const dbg = (msg, extra) => {
+      if (!cfg.bot) return;
+      const info = Xdom.tabsInfo(document);
+      console.log('[notixias] aba: ' + msg + ' | abas=' + info.tabs.length + ' ' +
+        JSON.stringify(info.tabs.map((t) => (t.selected ? '*' : '') + t.text)) + (extra ? ' ' + extra : ''));
+    };
     const tl = await waitFor(() => document.querySelector('[role="tablist"]'), 10000);
-    if (!tl) return;
-    const r = Xdom.selectTab(document, feed.tab_index);
-    if (r.clicked) await sleep(2000);
+    if (!tl) { dbg('sem lista de abas'); return !cfg.bot; } // uso manual: segue com o feed que está na tela
+    const isOn = () => { const t = Xdom.tabsInfo(document).tabs[feed.tab_index]; return !!(t && t.selected); };
+    dbg('antes do clique');
+    if (isOn()) return true;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const r = Xdom.selectTab(document, feed.tab_index);
+      dbg('clique por posição ' + feed.tab_index + ' (tentativa ' + (attempt + 1) + ')', 'clicou=' + r.clicked);
+      if (await waitFor(isOn, 5000)) { dbg('aba selecionada'); await sleep(2000); return true; }
+      await sleep(1000);
+    }
+    const r = Xdom.selectTabByText(document, /following|seguindo/i);
+    dbg('clique por texto', 'achou=' + r.found + ' clicou=' + r.clicked);
+    if (r.found) {
+      const onText = () => { const t = Xdom.tabsInfo(document).tabs[r.index]; return !!(t && t.selected); };
+      if (await waitFor(onText, 5000)) { dbg('aba selecionada pelo texto'); await sleep(2000); return true; }
+    }
+    dbg('falhou');
+    return false;
   }
 
   async function failFetch(message, art) {
@@ -1076,7 +1099,7 @@ async function startApp() {
     }); };
     progress(0, 0);
 
-    await ensureFeedTab();
+    if (!(await ensureFeedTab())) return failFetch('Não encontrou a aba Seguindo.');
     const first = await waitFor(() => Xdom.hasArticles(document) && document.querySelector('article'), 15000);
     if (token !== routeToken) return;
     if (!first) return failFetch('Nenhum post carregou no feed.');

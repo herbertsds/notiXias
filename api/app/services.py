@@ -419,13 +419,14 @@ def _place_cluster(db, group, cutoff, stats):
 def _repost_anchor_id(rev, i, followed):
     """ID do post ORIGINAL (sem repost) de conta seguida vizinho no feed que estima onde o X mostrou o repost `rev[i]`.
     `rev` está do mais antigo ao mais novo: o vizinho mais antigo vem antes do índice; o repost fica logo acima dele. Sem
-    vizinho mais antigo, usa o mais novo; sem nenhum, o próprio tweet. Anúncios (originais de conta não seguida) e
-    outros reposts não servem de vizinho."""
+    vizinho mais antigo, usa o mais novo; sem nenhum, o próprio tweet. Anúncios (originais de conta não seguida), outros
+    reposts e itens de conversa (a raiz pode ser antiga) não servem de vizinho."""
+    ok = lambda x: not x.reposter and x.cluster is None and x.author.lower() in followed  # noqa: E731
     for k in range(i - 1, -1, -1):
-        if not rev[k].reposter and rev[k].author.lower() in followed:
+        if ok(rev[k]):
             return rev[k].tweet_id
     for k in range(i + 1, len(rev)):
-        if not rev[k].reposter and rev[k].author.lower() in followed:
+        if ok(rev[k]):
             return rev[k].tweet_id
     return rev[i].tweet_id
 

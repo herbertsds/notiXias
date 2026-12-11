@@ -3,7 +3,7 @@ from concurrent.futures import ThreadPoolExecutor
 from app import services as svc
 from app.models import AppearanceIn
 
-from .helpers import append, entry, item, queue, seed, tweet_ids
+from .helpers import append, citem, entry, item, queue, seed, tweet_ids
 
 
 def test_ordem_de_leitura_mais_antigo_primeiro(client):
@@ -297,3 +297,10 @@ def test_mesma_aparicao_concorrente_nao_duplica(db):
         results = list(ex.map(work, range(6)))
     assert db.entries.count_documents({}) == 30
     assert sum(r["created"] for r in results) == 30
+
+
+def test_item_de_conversa_nao_serve_de_vizinho_do_repost(client, db):
+    client.put("/api/v1/accounts/following", json={"accounts": [{"handle": "a"}, {"handle": "b"}]})
+    # feed (novo -> antigo): 900 a, repost de tweet novo (850), conversa com raiz antiga (10) logo abaixo, 800 b
+    append(client, [item(900, "a"), item(850, "velho", reposter="x"), citem(870, "b", cluster=1), citem(10, "b", cluster=1), item(800, "b")])
+    assert db.entries.find_one({"tweet_id": "850"})["sort_id"] == "850"

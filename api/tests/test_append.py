@@ -21,10 +21,39 @@ def test_repost_de_conta_nao_seguida_fica_onde_esta_no_feed(client):
     assert tweet_ids(queue(client)) == ["700", "800", "100", "900"]
 
 
-def test_repost_de_conta_seguida_vai_pelo_horario_do_tweet_original(client):
+def test_repost_de_dono_seguido_tambem_fica_onde_o_feed_o_mostrou(client):
+    # regra única: o dono ser seguido não leva o repost para o horário do tweet original
     client.put("/api/v1/accounts/following", json={"accounts": [{"handle": "velho"}, {"handle": "a"}, {"handle": "b"}, {"handle": "c"}]})
     append(client, [item(900, "a"), item(100, "velho", reposter="x"), item(800, "b"), item(700, "c")])
-    assert tweet_ids(queue(client)) == ["100", "700", "800", "900"]
+    assert tweet_ids(queue(client)) == ["700", "800", "100", "900"]
+
+
+def test_vizinho_anuncio_e_ignorado_e_vale_o_original_seguido_mais_proximo(client, db):
+    # feed (novo -> antigo): 900 a, repost, 50 "anuncio" (conta não seguida, data antiga), 800 b
+    client.put("/api/v1/accounts/following", json={"accounts": [{"handle": "a"}, {"handle": "b"}]})
+    append(client, [item(900, "a"), item(100, "velho", reposter="x"), item(50, "anuncio"), item(800, "b")])
+    q = tweet_ids(queue(client))
+    assert q.index("100") > q.index("800") and q.index("100") < q.index("900")
+    assert db.entries.find_one({"tweet_id": "100"})["sort_id"] == "800"
+
+
+def test_reposts_so_com_anuncios_abaixo_usam_o_vizinho_seguido_de_cima(client, db):
+    client.put("/api/v1/accounts/following", json={"accounts": [{"handle": "a"}]})
+    append(client, [item(900, "a"), item(100, "velho", reposter="x"), item(50, "anuncio")])
+    assert db.entries.find_one({"tweet_id": "100"})["sort_id"] == "900"
+
+
+def test_tweet_ja_capturado_nao_muda_de_lugar_com_novo_repost(client, db):
+    client.put("/api/v1/accounts/following", json={"accounts": [{"handle": "a"}, {"handle": "b"}]})
+    append(client, [item(900, "a"), item(100, "velho", reposter="x"), item(800, "b"), item(700, "b")])
+    antes = db.entries.find_one({"tweet_id": "100"})
+    assert tweet_ids(queue(client)) == ["700", "800", "100", "900"]
+    # outra pessoa reposta o mesmo tweet, agora junto de um vizinho muito mais novo
+    r = append(client, [item(2000, "a"), item(100, "velho", reposter="y"), item(1500, "b")] + [item(900, "a")])
+    depois = db.entries.find_one({"tweet_id": "100"})
+    assert r["merged"] == 1
+    assert depois["seq"] == antes["seq"] and depois["ord"] == antes["ord"] and depois["sort_id"] == antes["sort_id"]
+    assert sorted(depois["reposters"]) == ["x", "y"]
 
 
 def test_dono_aprendido_do_feed_como_seguido_tambem_conta_sem_a_lista_completa(client):
@@ -32,7 +61,7 @@ def test_dono_aprendido_do_feed_como_seguido_tambem_conta_sem_a_lista_completa(c
     client.post("/api/v1/views", json={"seqs": [1], "viewed_at": "2026-10-01T10:00:00Z"})
     client.put("/api/v1/state", json={"cursor_seq": 1})
     append(client, [item(900, "a"), item(100, "velho", reposter="x"), item(800, "b")])
-    assert tweet_ids(queue(client, after=1)) == ["100", "800", "900"]
+    assert tweet_ids(queue(client, after=1)) == ["800", "100", "900"]
 
 
 def test_lista_exata_vence_o_aprendido_no_repost(client):

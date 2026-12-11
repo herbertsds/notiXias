@@ -416,15 +416,16 @@ def _place_cluster(db, group, cutoff, stats):
         db.entries.update_one({"_id": ref_doc["_id"]}, {"$addToSet": {"members": {"$each": ids}}})
 
 
-def _repost_anchor_id(rev, i):
-    """Repost de tweet de conta NÃO seguida. ID do tweet comum (sem repost) vizinho no feed que estima o horário do repost `rev[i]`.
-    `rev` está do mais antigo ao mais novo: o vizinho mais antigo vem antes do índice; o repost fica logo depois
-    dele. Sem vizinho mais antigo, usa o mais novo; sem nenhum, o próprio tweet."""
+def _repost_anchor_id(rev, i, followed):
+    """ID do post ORIGINAL (sem repost) de conta seguida vizinho no feed que estima onde o X mostrou o repost `rev[i]`.
+    `rev` está do mais antigo ao mais novo: o vizinho mais antigo vem antes do índice; o repost fica logo acima dele. Sem
+    vizinho mais antigo, usa o mais novo; sem nenhum, o próprio tweet. Anúncios (originais de conta não seguida) e
+    outros reposts não servem de vizinho."""
     for k in range(i - 1, -1, -1):
-        if not rev[k].reposter:
+        if not rev[k].reposter and rev[k].author.lower() in followed:
             return rev[k].tweet_id
     for k in range(i + 1, len(rev)):
-        if not rev[k].reposter:
+        if not rev[k].reposter and rev[k].author.lower() in followed:
             return rev[k].tweet_id
     return rev[i].tweet_id
 
@@ -474,21 +475,19 @@ def append_items(
     cutoff = now() - revisit_after
 
     _learn_accounts(db, items)
-    owners_followed = _followed(db, [it.author for it in items if it.reposter])
+    originals_followed = _followed(db, [it.author for it in items if not it.reposter])
     rev = list(reversed(items))
     i = 0
     while i < len(rev):
         it = rev[i]
         if it.cluster is None:
-            # Repost: se o DONO do tweet está na sua lista de seguidos, vale o horário do tweet original (pode ir
-            # para a frente); se o dono NÃO é seguido, o tweet fica onde o X o mostra no feed (vizinho comum mais
-            # antigo), sem mexer na ordem.
+            # Repost NOVO: entra onde o X o mostrou no feed, logo acima do post original (de conta seguida) mais próximo
+            # abaixo dele. Nunca antes do próprio tweet. Tweet já capturado não passa por aqui: `_place` junta o repost à
+            # entrada existente (merge/absorb/known) sem mudar a posição dela.
             sid = None
-            if it.reposter and it.author.lower() not in owners_followed:
-                sid = _repost_anchor_id(rev, i)
-                # Um repost nunca acontece ANTES do próprio tweet: a estimativa pelo vizinho do feed não pode ficar mais
-                # velha que o tweet (aconteceu: repost de um tweet de 13 h colocado entre tweets de 16 h).
-                if sid is not None and int(sid) < int(it.tweet_id):
+            if it.reposter:
+                sid = _repost_anchor_id(rev, i, originals_followed)
+                if int(sid) < int(it.tweet_id):
                     sid = it.tweet_id
             _place(db, it, cutoff, stats, sort_id=sid)
             i += 1

@@ -59,11 +59,11 @@ def test_lista_exata_raiz_nao_listada_nao_define_o_horario(client):
     assert tweet_ids(queue(client)) == ["50", "55", "60"]
 
 
-def test_lista_exata_raiz_listada_e_nova_define_o_horario(client):
+def test_lista_exata_raiz_listada_nao_define_o_horario(client):
     client.put("/api/v1/accounts/following", json=acc("ana", "bia", "jose", "joao"))
     append(client, [item(60, "ana"), item(50, "bia")])
-    append(client, [citem(5, "joao", 1), citem(55, "jose", 1)])        # joão está na lista: vale o horário dele
-    assert tweet_ids(queue(client)) == ["55", "50", "60"]              # horário 5 -> à frente de 50 e 60
+    append(client, [citem(5, "joao", 1), citem(55, "jose", 1)])        # D42: a raiz nunca dá o horário; vale a 1ª resposta seguida
+    assert tweet_ids(queue(client)) == ["50", "55", "60"]
 
 
 def test_lista_exata_vale_mesmo_contra_o_que_foi_aprendido(client):
@@ -84,5 +84,5 @@ def test_sem_lista_completa_ainda_usa_o_aprendido_do_feed(client):
 def test_seguir_ao_vivo_sem_leitura_completa_soma_ao_aprendido(client):
     client.post("/api/v1/accounts/following/add", json={"handle": "joao"})   # sem last_full_at: soma
     append(client, [item(60, "ana"), item(50, "bia")])
-    append(client, [citem(5, "joao", 1), citem(55, "jose", 1)])        # joão agora conta como seguido
-    assert tweet_ids(queue(client)) == ["55", "50", "60"]
+    append(client, [citem(5, "joao", 1), citem(55, "jose", 1)])        # D42: mesmo seguido, a raiz não dá o horário
+    assert tweet_ids(queue(client)) == ["50", "55", "60"]

@@ -25,7 +25,7 @@ Uma entrada por post original (com possíveis reposters). A ordem de leitura é 
 | `covered_by` | int \| null | `seq` da entrada que a cobre. |
 | `open_id` | string | Tweet cuja página abrir: a resposta mais recente da conversa (padrão: o próprio `tweet_id`). `url` aponta para ele. |
 | `ord` | float | Posição de leitura. Começa igual ao `seq`; novas entradas entram entre as não lidas pelo horário (ponto médio entre vizinhas; renumera se o vão ficar < 1e-6). |
-| `sort_id` | string | ID do tweet que define o horário da entrada (o da conversa: primeiro novo de conta seguida). |
+| `sort_id` | string | ID do tweet que define o horário da entrada (o da conversa: ver D42 — item não lido mais recente, ou 1ª resposta de conta seguida posterior ao último lido). |
 | `reposter_names` | objeto | handle em minúsculas -> nome de exibição de quem repostou. |
 | `members` | array\<string\> | Só na referência de uma conversa: `tweet_id` dos demais membros (inclusive já lidos); alimenta o "Visto em". |
 | `cover_tentative` | bool | Cobertura ainda não confirmada pela página da referência (`settle`). |
@@ -156,6 +156,10 @@ Ver `07-ambiente-e-infra.md` (dump diário). O conteúdo é pequeno e valioso (h
 
 `sort_id` de um repost novo = o maior entre o ID do post original (de conta seguida) vizinho mais antigo no lote (onde o X o mostra) e o ID do próprio tweet. Ver `04-api.md`, "Posição na fila".
 
+
+## Posição de uma conversa (D42, 2026-12-10)
+
+`sort_id` de uma conversa (`_conversation_sort_id`): itens em ordem de cima para baixo (original, respostas); "última" = a resposta mais abaixo. "Não lido na fila" = existe entrada do tweet, sem `read_at` e não removida (coberta conta). (1) Original ou alguma resposta **acima da última** não lida na fila: entra pelo item **mais recente ainda não lido**. (2) Senão (original lido ou fora da fila; conversa toda nova cai aqui): pela **primeira resposta de conta seguida posterior ao último lido** (tweet da entrada do ponteiro); a raiz não conta como resposta. (3) Sem essa resposta: a resposta mais recente. Em (2) e (3) nunca antes do último lido. Vale ao criar o registro de uma conversa (`_place_cluster`); conversa que já tem registro não lido na fila mantém o lugar. `reposition_conversations(db, backup=...)` reaplica a regra às conversas não lidas depois do ponteiro (entrada com `members` ou com entradas cobertas por ela), sem mexer em ponteiro, leituras ou `read_at`.
 
 ## Reposicionamento no fim de cada busca (2026-10-15)
 

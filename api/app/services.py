@@ -349,6 +349,68 @@ def follow_remove(db, handle: str) -> dict:
     return following_summary(db)
 
 
+def _cursor_tweet_id(db) -> int | None:
+    """ID do tweet da entrada do ponteiro de leitura (o último tweet lido); `None` se não há ponteiro."""
+    st = db.state.find_one({"_id": "main"}) or {}
+    if st.get("cursor_seq") is None:
+        return None
+    d = db.entries.find_one({"seq": st["cursor_seq"]}, {"tweet_id": 1})
+    return int(d["tweet_id"]) if d else None
+
+
+def _conversation_sort_id(items: list, followed: set, last_read_id: int | None) -> str:
+    """Posição (`sort_id`) de uma CONVERSA na fila. `items`: um dict por tweet da conversa, `{"id": int, "author": str,
+    "unread": bool}` (`unread` = existe na fila e ainda não foi lido); o menor ID é o original (raiz) e o maior é a última
+    resposta. `followed`: handles (minúsculos) das contas seguidas. `last_read_id`: tweet da entrada do ponteiro.
+    1) o original OU alguma resposta ACIMA da última ainda por ler -> o item MAIS RECENTE ainda não lido;
+    2) senão -> a PRIMEIRA resposta de conta seguida POSTERIOR ao último lido;
+    3) senão -> a resposta mais recente. Nas regras 2 e 3 nunca antes do último tweet lido."""
+    ids = sorted(items, key=lambda i: i["id"])
+    last, above, replies = ids[-1], ids[:-1], ids[1:]
+    base = last_read_id or 0
+    if any(i["unread"] for i in above):
+        return str(max(i["id"] for i in ids if i["unread"]))
+    for r in replies:
+        if r["author"] and r["author"].lower() in followed and r["id"] > base:
+            return str(r["id"])
+    return str(max(last["id"], base))
+
+
+def reposition_conversations(db, backup: str | None = None) -> dict:
+    """Recoloca as conversas NÃO LIDAS depois do ponteiro pela regra de `_conversation_sort_id`. Conversa = entrada com
+    `members` ou com entradas cobertas por ela; os tweets são o dela, os `members` e os das cobertas. Quem já está certo
+    não se mexe. `backup`: nome de coleção que recebe (seq, sort_id, ord) das que mudaram, antes da mudança. Não mexe no
+    ponteiro, em leituras nem em `read_at`. Devolve `{"checked", "moved"}`."""
+    st = db.state.find_one({"_id": "main"}) or {}
+    cur_ord = ord_of(db, st.get("cursor_seq"))
+    last_read = _cursor_tweet_id(db)
+    flt = {"read_at": None, "removed": False, "covered": False, "ord": {"$gt": cur_ord}}
+    recs = list(db.entries.find(flt).sort("ord", ASCENDING))
+    covered_by: dict = {}
+    for c in db.entries.find({"covered": True, "removed": False}, {"covered_by": 1, "tweet_id": 1}):
+        covered_by.setdefault(c["covered_by"], []).append(c["tweet_id"])
+    checked = moved = 0
+    for rec in recs:
+        ids = {rec["tweet_id"], *rec.get("members", []), *covered_by.get(rec["seq"], [])}
+        if len(ids) < 2:
+            continue
+        checked += 1
+        by_tweet: dict = {}
+        for e in db.entries.find({"tweet_id": {"$in": list(ids)}, "removed": False}, {"tweet_id": 1, "author": 1, "read_at": 1}):
+            cur = by_tweet.setdefault(e["tweet_id"], {"id": int(e["tweet_id"]), "author": e["author"], "unread": False})
+            cur["unread"] = cur["unread"] or e["read_at"] is None
+        items = [by_tweet.get(t) or {"id": int(t), "author": None, "unread": False} for t in ids]
+        sid = _conversation_sort_id(items, _followed(db, [i["author"] for i in items if i["author"]]), last_read)
+        if sid == rec.get("sort_id"):
+            continue
+        if backup:
+            db[backup].insert_one({"seq": rec["seq"], "sort_id": rec.get("sort_id"), "ord": rec["ord"], "at": now()})
+        db.entries.update_one({"_id": rec["_id"]}, {"$set": {"sort_id": sid}})  # para _insert_ord não a tratar como mais antiga
+        db.entries.update_one({"_id": rec["_id"]}, {"$set": {"ord": _insert_ord(db, sid)}})
+        moved += 1
+    return {"checked": checked, "moved": moved}
+
+
 def _place_cluster(db, group, cutoff, stats):
     """Conversa vista no feed (raiz, respostas...), em ordem de baixo para cima: group[0] é a ÚLTIMA resposta.
 
@@ -384,15 +446,14 @@ def _place_cluster(db, group, cutoff, stats):
             stats["linked"] += r.modified_count
         return
 
-    # Horário que posiciona o registro: o do post mais ao topo da conversa que seja de uma conta que você segue
-    # e que seja NOVO (posts já lidos ou já conhecidos não contam: a conversa volta pelo que há de novo).
-    known_keys = {k for d in known for k in d["appearance_keys"]}
-    followed = _followed(db, [g.author for g in group])
-    key_id = group[0].tweet_id
-    for g in reversed(group):  # de cima (raiz) para baixo
-        if appearance_key(g.tweet_id, g.reposter) not in known_keys and g.author.lower() in followed:
-            key_id = g.tweet_id
-            break
+    # Posição do registro novo: ver `_conversation_sort_id` (D42). "Não lido na fila" = já existe na fila (conhecido, não lido,
+    # não removido, mesmo que coberto). Membro ainda não capturado, lido ou removido não conta.
+    items = []
+    for g in group:
+        ex = db.entries.find_one({"appearance_keys": appearance_key(g.tweet_id, g.reposter)}, {"read_at": 1, "removed": 1})
+        unread = ex is not None and ex["read_at"] is None and not ex.get("removed")
+        items.append({"id": int(g.tweet_id), "author": g.author, "unread": unread})
+    key_id = _conversation_sort_id(items, _followed(db, [g.author for g in group]), _cursor_tweet_id(db))
 
     ref_doc, _ = _place(db, group[0], cutoff, stats, sort_id=key_id)
     if ref_doc is None:
